@@ -27,6 +27,9 @@ blockquote { margin-inline: 1em; }
 .md-footnotes hr { width: 30%; margin-inline-start: 0; border: 0; border-top: 1px solid currentColor; opacity: 0.4; }
 sup a, .footnote-backref { text-decoration: none; }
 .footnote-backref { margin-inline-start: 0.4em; }
+.pdf-folio { margin: 2em 0 1em; border-top: 1px solid currentColor; padding-top: .5em; }
+.pdf-pair { break-inside: avoid; margin-bottom: 1.2em; }
+.pdf-pair .pdf-zh { border-inline-start: .15em solid #729b93; padding-inline-start: .8em; }
 `;
 
 const wrapXhtml = (inner: string, dir: 'ltr' | 'rtl'): string =>
@@ -271,7 +274,12 @@ export function buildHtmlBook(
     createDocument: async () => new DOMParser().parseFromString(str, 'application/xhtml+xml'),
   }));
 
+  const pageList = Array.from(docBody.querySelectorAll('p.pdf-folio[id]'), (el) => ({
+    label: el.getAttribute('title') || el.textContent,
+    href: `${idMap.get(el.id) ?? 0}#${el.id}`,
+  }));
   const book = {
+    ...(pageList.length && { pageList }),
     metadata: { ...metadata, language },
     rendition: { layout: 'reflowable' as const },
     dir,

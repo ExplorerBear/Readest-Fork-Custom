@@ -2,11 +2,7 @@
 /**
  * LangPanel — "Enable Translation" availability gate (issue #5600).
  *
- * Translation is not available for PDFs, and the reader's toolbar toggler has
- * always refused to turn it on for them. Settings → Language offered the same
- * switch with no gate, so turning it on there translated the PDF text layer
- * paragraph by paragraph and burned the daily AI translation quota — after
- * which every selection popped a "Daily translation quota reached" toast.
+ * PDF translation now uses its own page panel and provider gate.
  *
  * The switch must follow the toolbar's rule: off + unavailable => locked, but
  * an already-on book stays toggleable so the user can turn it back off.
@@ -139,13 +135,13 @@ describe('LangPanel — Enable Translation availability', () => {
     );
   });
 
-  it('locks the switch for a PDF, where translation is not available', () => {
+  it('enables the switch for the PDF page panel', () => {
     state.format = 'PDF';
 
     render(<LangPanel bookKey='book-1' onRegisterReset={vi.fn()} />);
 
-    expect(getEnableTranslationToggle().disabled).toBe(true);
-    expect(screen.getByText('Not available for this book.')).toBeTruthy();
+    expect(getEnableTranslationToggle().disabled).toBe(false);
+    expect(screen.getByText(/PDF · 简体中文/)).toBeTruthy();
   });
 
   it('locks the switch when the book is already in the target language', () => {

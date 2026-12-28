@@ -55,6 +55,149 @@ describe('createOpenAICompatibleTranslator', () => {
     generateTextMock.mockReset();
   });
 
+  it('isolates PDF chunks and bounds UTF-8 input plus template and output', async () => {
+    generateTextMock.mockResolvedValue({ text: '译' });
+    const t = createOpenAICompatibleTranslator(config);
+    const text = 'English sentence. 汉字😀'.repeat(230);
+    const result = await t.translate([text], 'AUTO', 'zh-Hans', null, false, undefined, {
+      pdfTranslation: true,
+      bookTitle: '书'.repeat(100),
+    });
+    const calls = generateTextMock.mock.calls.map(([request]) => request);
+    expect(calls.length).toBeGreaterThan(1);
+    const prefix = '将以下文本翻译成简体中文，只输出译文。\n\n';
+    expect(calls.every((c) => c.prompt.startsWith(prefix))).toBe(true);
+    expect(calls.map((c) => c.prompt.slice(prefix.length)).join('')).toBe(text);
+    expect(result).toEqual(['译'.repeat(calls.length)]);
+    for (const c of calls) {
+      expect(c.maxOutputTokens).toBe(1792);
+      expect(Buffer.byteLength(c.system + c.prompt) + 256 + c.maxOutputTokens).toBeLessThanOrEqual(
+        4096,
+      );
+    }
+  });
+
+  it('budgets adjacent PDF fragments separately from the text being translated', async () => {
+    generateTextMock.mockResolvedValue({ text: '译' });
+    const t = createOpenAICompatibleTranslator(config);
+    await t.translate(['current '.repeat(450)], 'AUTO', 'zh-Hans', null, false, undefined, {
+      pdfTranslation: true,
+      pdfContext: { before: 'preceding fragment', after: 'following fragment' },
+    });
+    expect(generateTextMock.mock.calls.length).toBeGreaterThan(1);
+    for (const [i, [c]] of generateTextMock.mock.calls.entries()) {
+      expect(c.system.includes('preceding fragment')).toBe(i === 0);
+      expect(c.system.includes('following fragment')).toBe(
+        i === generateTextMock.mock.calls.length - 1,
+      );
+      expect(c.prompt).not.toContain('fragment');
+      expect(Buffer.byteLength(c.system + c.prompt) + 256 + c.maxOutputTokens).toBeLessThanOrEqual(
+        4096,
+      );
+    }
+  });
+
+  it.each([1024, 2048, 8192, 16384])('respects a custom PDF context of %i', async (tokens) => {
+    generateTextMock.mockResolvedValue({ text: '译' });
+    const provider = createOpenAICompatibleTranslator({ ...config, pdfContextTokens: tokens });
+    await provider.translate(
+      ['Example text 中文 '.repeat(700)],
+      'AUTO',
+      'zh-Hans',
+      null,
+      false,
+      undefined,
+      { pdfTranslation: true, pdfContext: { before: 'A'.repeat(180), after: 'B'.repeat(180) } },
+    );
+    expect(generateTextMock.mock.calls.length).toBeGreaterThan(1);
+    for (const [c] of generateTextMock.mock.calls) {
+      expect(c.maxOutputTokens).toBeGreaterThan(0);
+      expect(Buffer.byteLength(c.system + c.prompt) + 256 + c.maxOutputTokens).toBeLessThanOrEqual(
+        tokens,
+      );
+    }
+  });
+
+  it('translates only the contents title and restores the original page number', async () => {
+    generateTextMock.mockResolvedValue({ text: '目标属性' });
+    const t = createOpenAICompatibleTranslator(config);
+    expect(
+      await t.translate(
+        ['9.4. Target Properties . . . . . 102'],
+        'AUTO',
+        'zh-Hans',
+        null,
+        false,
+        undefined,
+        { pdfTranslation: true },
+      ),
+    ).toEqual(['目标属性 ... 102']);
+    expect(lastCall().prompt).not.toContain('102');
+  });
+  it('provides the previous Chinese clause only to the first continuation chunk', async () => {
+    generateTextMock.mockResolvedValue({ text: '译' });
+    await createOpenAICompatibleTranslator(config).translate(
+      ['immediately deal with this. '.repeat(160)],
+      'AUTO',
+      'zh-Hans',
+      null,
+      false,
+      undefined,
+      {
+        pdfTranslation: true,
+        pdfContext: {
+          before: 'Rather than requiring all projects to',
+          after: '',
+          previousTranslation: '与其要求所有项目都',
+        },
+      },
+    );
+    expect(generateTextMock.mock.calls.length).toBeGreaterThan(1);
+    for (const [i, [c]] of generateTextMock.mock.calls.entries()) {
+      expect(c.system.includes('与其要求所有项目都')).toBe(i === 0);
+      expect(c.prompt).not.toContain('与其要求所有项目都');
+      expect(Buffer.byteLength(c.system + c.prompt) + c.maxOutputTokens + 256).toBeLessThanOrEqual(
+        4096,
+      );
+    }
+  });
+  it('retries leaked instructions without sending the continuation a second time', async () => {
+    generateTextMock
+      .mockResolvedValueOnce({ text: '上文已有中文：...' })
+      .mockResolvedValueOnce({ text: '立即处理' });
+    const provider = createOpenAICompatibleTranslator(config);
+    const result = await provider.translate(
+      ['immediately deal with this'],
+      'AUTO',
+      'zh-Hans',
+      null,
+      false,
+      undefined,
+      {
+        pdfTranslation: true,
+        pdfContext: {
+          before: 'requiring all projects to',
+          after: '',
+          previousTranslation: '要求所有项目都',
+        },
+      },
+    );
+    expect(result).toEqual(['立即处理']);
+    expect(lastCall().system).not.toContain('上文已有中文');
+  });
+  it('rejects oversized instructions and truncated replies', async () => {
+    const t = createOpenAICompatibleTranslator(config);
+    const pdf = (bookTitle: string) =>
+      t.translate(['Hello'], 'AUTO', 'zh-Hans', null, false, undefined, {
+        pdfTranslation: true,
+        bookTitle,
+      });
+    await expect(pdf('a'.repeat(3000))).rejects.toThrow();
+    expect(generateTextMock).not.toHaveBeenCalled();
+    generateTextMock.mockResolvedValue({ text: '半', finishReason: 'length' });
+    await expect(pdf('Title')).rejects.toThrow();
+  });
+
   it('translates a single text with the rendered default prompt', async () => {
     generateTextMock.mockResolvedValue({ text: 'Bonjour' });
     const t = createOpenAICompatibleTranslator(config);

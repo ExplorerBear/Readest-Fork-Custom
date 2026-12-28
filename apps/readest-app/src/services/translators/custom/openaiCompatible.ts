@@ -1,4 +1,6 @@
 import type { LanguageModel } from 'ai';
+import { singleContentsEntry } from '@/app/reader/utils/pdfContentsRows';
+import { pdfBudget, splitPdfPrompt, pdfPromptText } from '../pdfBudget';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { getPromptTemplate } from '@/store/customTranslatorStore';
 import { md5Fingerprint } from '@/utils/md5';
@@ -112,6 +114,7 @@ export const generateChatText = async (
     system: string;
     prompt: string;
     maxOutputTokens?: number;
+    rejectTruncated?: boolean;
     maxRetries: number;
     abortSignal: AbortSignal;
     /** Asks for a JSON object (`response_format`) where the server allows it. */
@@ -126,7 +129,7 @@ export const generateChatText = async (
 ): Promise<string> => {
   if (config.type === 'apple-intelligence') return generateOnDeviceText(config, options);
   const [{ generateText, streamText }] = await loadSDK();
-  const { json, format: _format, onText, onProgress, ...settings } = options;
+  const { json, format: _format, onText, onProgress, rejectTruncated, ...settings } = options;
   const run = async (thinkingOff: boolean, jsonMode: boolean) => {
     const model = await createChatModel(config, {
       ...(thinkingOff && thinkingOffParams(config.baseUrl ?? '')),
@@ -134,7 +137,9 @@ export const generateChatText = async (
     });
     const args = { ...settings, model, temperature: config.temperature };
     if (!onText) {
-      const { text } = await generateText(args);
+      const { text, finishReason } = await generateText(args);
+      if (rejectTruncated && finishReason === 'length')
+        throw new Error('Incomplete PDF translation');
       return text;
     }
     let text = '';
@@ -205,23 +210,35 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
       bookAuthor: context?.bookAuthor,
     });
 
-  const callModel = async (system: string, prompt: string): Promise<string> => {
+  const callModel = async (
+    system: string,
+    prompt: string,
+    pdf?: { signal?: AbortSignal },
+  ): Promise<string> => {
     // Not AbortSignal.timeout: tauriFetch cancels from the signal's abort
     // listener without handling the result, so a timer that fires after the
     // reply leaves an unhandled "resource id is invalid" rejection.
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const abort = () => controller.abort();
+    pdf?.signal?.throwIfAborted();
+    pdf?.signal?.addEventListener('abort', abort);
+    const timer = setTimeout(abort, REQUEST_TIMEOUT_MS);
     try {
       const text = await generateChatText(config, {
         system,
         prompt,
         maxRetries: 2,
+        ...(pdf && {
+          maxOutputTokens: pdfBudget(config.pdfContextTokens).output,
+          rejectTruncated: true,
+        }),
         abortSignal: controller.signal,
       });
       return stripReasoning(text);
     } catch (err) {
       throw toTranslatorError(err);
     } finally {
+      pdf?.signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
     }
   };
@@ -296,6 +313,7 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
     name: `${CUSTOM_TRANSLATOR_PREFIX}${config.id}`,
     label: config.name,
     concurrency: 16,
+    supportsPdfTranslation: config.type === 'openai-compatible',
     getCacheKey: (sourceLang, targetLang, context) =>
       `${CUSTOM_TRANSLATOR_PREFIX}${config.id}#${md5Fingerprint(
         `${config.model}\n${renderSystem(sourceLang, targetLang, context)}`,
@@ -308,6 +326,66 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
         signal?.throwIfAborted();
       }
       const system = renderSystem(sourceLang, targetLang, context);
+      if (context?.pdfTranslation) {
+        // Keep PDF requests out of the shared EPUB batcher.
+        const instruction = `${system}\n\n${SINGLE_RULES}`;
+        const nearby =
+          texts.length === 1 && context.pdfContext
+            ? pdfPromptText(texts[0]!, context.pdfContext)
+            : undefined;
+        const { inputBytes } = pdfBudget(config.pdfContextTokens);
+        const withContext = (first: boolean, last: boolean) => {
+          const previous = first && context.pdfContext?.previousTranslation;
+          const before =
+            first && (previous ? nearby?.before.split(/[.!?]\s+/).at(-1) : nearby?.before);
+          const after = last && nearby?.after;
+          if (!before && !after) return instruction;
+          const note =
+            '\n跨页断句。以下仅供理解，不要翻译参考片段。不得提前翻译下一页的名词或补出宾语。只翻译用户正文，衔接语义，注意跨页连字符，句子未完不要补写结尾。' +
+            (before ? '\n上页末尾：' + before : '') +
+            (previous
+              ? '\n上文已有中文：' +
+                previous +
+                (/(?:都|需要|必须|应该|可以)$/.test(previous)
+                  ? '。译文从动词开始衔接上文，不要重复主语。'
+                  : '。译文应衔接上文，不重复已译内容。')
+              : '') +
+            (after ? '\n下页开头：' + after : '');
+          return new TextEncoder().encode(instruction + note + prefix).length <= inputBytes - 128
+            ? instruction + note
+            : instruction;
+        };
+        // HY-MT can paraphrase in the source language with a system-only directive.
+        const prefix = targetLang === 'zh-Hans' ? '将以下文本翻译成简体中文，只输出译文。\n\n' : '';
+        const results: string[] = [];
+        for (const text of texts) {
+          const parts: string[] = [];
+          // Reserve both excerpts before splitting, then attach each only at its actual edge.
+          const full = withContext(true, true);
+          const entry = singleContentsEntry(text);
+          const chunks = splitPdfPrompt(
+            full + prefix,
+            entry?.title ?? nearby?.text ?? text,
+            inputBytes,
+          ).filter((c) => c.trim());
+          for (const [i, chunk] of chunks.entries()) {
+            const prompt =
+              full === instruction ? instruction : withContext(i === 0, i === chunks.length - 1);
+            let answer = await callModel(prompt, prefix + chunk, { signal });
+            // Never persist echoed continuation instructions as book text.
+            const echo =
+              /上文已有中文|译文从动词开始|上页译文末尾|请紧接上页|本页开头与之|只输出续文|不要翻译参考片段/;
+            if (prompt !== instruction && echo.test(answer)) {
+              answer = await callModel(instruction, prefix + chunk, { signal });
+              if (echo.test(answer)) throw new Error('Invalid PDF continuation');
+            }
+            if (!answer.trim()) throw new Error('Empty PDF translation');
+            parts.push(answer.trim());
+          }
+          results.push(parts.join('') + (entry ? ' ... ' + entry.page : ''));
+        }
+        return results;
+      }
       const items: Item[] = [];
       const queueText = (text: string) =>
         new Promise<string>((resolve, reject) => {

@@ -168,9 +168,9 @@ export const getTTSTargetLang = (settings: ViewSettings | null, book?: Book | nu
 };
 
 export const isTranslationAvailable = (book?: Book | null, translateTargetLang?: string | null) => {
-  if (!book || book.format === 'PDF') {
-    return false;
-  }
+  if (!book) return false;
+  // PDF has its own text-layer reader. PDF metadata often lacks a language.
+  if (book.format === 'PDF') return true;
   const targetLanguage = resolveTargetLang(translateTargetLang, book);
 
   const primaryLanguage = book.primaryLanguage || '';

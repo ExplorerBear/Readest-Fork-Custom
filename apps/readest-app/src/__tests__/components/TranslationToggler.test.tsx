@@ -46,8 +46,12 @@ afterEach(() => {
 });
 
 describe('TranslationToggler (#8044)', () => {
+  it('offers page translation for PDFs without language metadata', () => {
+    renderToggler({ format: 'PDF', primaryLanguage: 'und' }, false);
+    expect(screen.getByRole('button', { name: 'Enable Translation' })).toBeTruthy();
+  });
+
   it.each([
-    ['a PDF', { format: 'PDF', primaryLanguage: 'fr' }],
     ['a book with no language', { format: 'EPUB', primaryLanguage: 'und' }],
     ['a book already in the target language', { format: 'EPUB', primaryLanguage: 'en' }],
   ])('leaves the header for %s, which it cannot translate', (_name, bookProps) => {

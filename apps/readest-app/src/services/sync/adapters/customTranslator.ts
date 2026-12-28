@@ -34,6 +34,8 @@ const toTranslator = (id: string, get: (key: string) => unknown): CustomTranslat
   const apiKey = str(get('apiKey'));
   const model = str(get('model'));
   const temperature = num(get('temperature'));
+  const pdfContextTokens = num(get('pdfContextTokens'));
+  if (pdfContextTokens !== undefined) translator.pdfContextTokens = pdfContextTokens;
   if (baseUrl !== undefined) translator.baseUrl = baseUrl;
   if (apiKey !== undefined) translator.apiKey = apiKey;
   if (model !== undefined) translator.model = model;
@@ -72,6 +74,7 @@ export const customTranslatorAdapter: ReplicaAdapter<CustomTranslator> = {
     // Always sent, so clearing one reaches other devices: fields merge per key,
     // and a key left out keeps its old value there.
     fields['temperature'] = t.temperature ?? null;
+    fields['pdfContextTokens'] = t.pdfContextTokens ?? null;
     fields['thinking'] = t.thinking ?? 'default';
     fields['disabled'] = t.disabled ?? false;
     // Plaintext here; replicaCryptoMiddleware encrypts (or drops) it.

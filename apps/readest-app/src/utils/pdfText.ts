@@ -354,19 +354,38 @@ export const getPdfCaretPosition = (
 };
 
 // A page read in another order than its file's: its printed lines are the rows.
-const getSortedText = (range: Range, page: PdfPage, sortedLines: PrintedLine[]): string => {
-  const slices = new Map(getPdfSlices(range, page).map((slice) => [slice.run, slice]));
-  const rows = sortedLines.map(({ runs }) => ({ spans: runs.map(({ el }) => el), br: null }));
+type SeparateRow = (spans: Element[]) => boolean;
+function pageBreaks(rows: TextLayerRow[], separate?: SeparateRow) {
   const breaks = classifyPdfLineBreaks(rows.map(measureRow));
-  const isSelected = (line?: PrintedLine) => line?.runs.some((run) => slices.has(run));
+  if (separate)
+    rows.forEach(({ spans }, i) => {
+      if (!separate(spans)) return;
+      if (i > 0) breaks[i - 1] = 'paragraph';
+      breaks[i] = 'paragraph';
+    });
+  return breaks;
+}
+
+const getSortedText = (
+  range: Range | null,
+  page: PdfPage,
+  sortedLines: PrintedLine[],
+  separate?: SeparateRow,
+): string => {
+  const slices = range
+    ? new Map(getPdfSlices(range, page).map((slice) => [slice.run, slice]))
+    : null;
+  const rows = sortedLines.map(({ runs }) => ({ spans: runs.map(({ el }) => el), br: null }));
+  const breaks = pageBreaks(rows, separate);
+  const isSelected = (line?: PrintedLine) => line?.runs.some((run) => !slices || slices.has(run));
   let text = '';
   sortedLines.forEach((line, i) => {
     if (!isSelected(line)) return;
     let last: Box | undefined;
     for (const run of line.runs) {
-      const slice = slices.get(run);
-      if (!slice) continue;
-      const piece = getSliceRange(slice).toString();
+      const slice = slices?.get(run);
+      if (slices && !slice) continue;
+      const piece = slice ? getSliceRange(slice).toString() : (run.el.textContent ?? '');
       const isApart = last && -overlapX(run.box, last) > WORD_SPACE_EM * 0.5 * heightOf(run.box);
       if (isApart && !/\s$/u.test(text) && !/^\s/u.test(piece)) text += ' ';
       text += piece;
@@ -419,24 +438,31 @@ export const getPdfCfiRange = (range: Range): Range => {
 };
 
 /** Text of `range` with the text layer's line wraps joined back into paragraphs. */
-export const getPdfTextFromRange = (range: Range, textLayer: Element): string => {
+export const getPdfTextFromRange = (range: Range, textLayer: Element): string =>
+  readPdfText(range, textLayer);
+
+/** Read every printed run without constructing a selection or clipping its endpoints. */
+export const getPdfPageText = (textLayer: Element, separate?: SeparateRow): string =>
+  readPdfText(null, textLayer, separate);
+
+const readPdfText = (range: Range | null, textLayer: Element, separate?: SeparateRow): string => {
   const page = measurePdfPage(textLayer);
-  if (page.sortedLines) return getSortedText(range, page, page.sortedLines);
+  if (page.sortedLines) return getSortedText(range, page, page.sortedLines, separate);
 
   const rows = splitRows(textLayer);
-  const breaks = classifyPdfLineBreaks(rows.map(measureRow));
+  const breaks = pageBreaks(rows, separate);
   let text = '';
   let pending = '';
   rows.forEach((row, i) => {
     for (const span of row.spans) {
-      if (!range.intersectsNode(span)) continue;
-      const piece = sliceText(span, range);
+      if (range && !range.intersectsNode(span)) continue;
+      const piece = range ? sliceText(span, range) : span.textContent;
       if (!piece) continue;
       if (text) text += pending;
       pending = '';
       text += piece;
     }
-    if (!row.br || !range.intersectsNode(row.br)) return;
+    if (!row.br || (range && !range.intersectsNode(row.br))) return;
     const kind = breaks[i] ?? 'paragraph';
     if (kind === 'dehyphenate') {
       text = text.replace(HYPHEN_AT_END, '');

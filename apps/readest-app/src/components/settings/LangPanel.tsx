@@ -101,11 +101,8 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   const [showCustomTranslators, setShowCustomTranslators] = useState(false);
   const [showWordLens, setShowWordLens] = useState(false);
 
-  // Translation is unavailable for PDFs and for books already in the target
-  // language (issue #5600). The reader toolbar's toggler has always refused
-  // those; ungated here, turning it on for a PDF translated the text layer
-  // paragraph by paragraph and drained the daily AI translation quota. An
-  // already-on book keeps the switch live so it can be turned back off.
+  // PDF uses a separate panel and only the configured OpenAI-compatible service.
+  const pdf = getBookData(bookKey)?.book?.format === 'PDF';
   const translationAvailable = isTranslationAvailable(
     getBookData(bookKey)?.book,
     translateTargetLang,
@@ -303,7 +300,7 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
       true,
       false,
     ).then(() => {
-      if (!showTranslateSource && translationEnabled) {
+      if (!pdf && !showTranslateSource && translationEnabled) {
         recreateViewer(envConfig, bookKey);
       }
     });
@@ -497,7 +494,11 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
         <SettingsSwitchRow
           label={_('Enable Translation')}
           description={
-            bookKey && !translationAvailable ? _('Not available for this book.') : undefined
+            pdf
+              ? 'PDF · 简体中文 · OpenAI 兼容服务'
+              : bookKey && !translationAvailable
+                ? _('Not available for this book.')
+                : undefined
           }
           checked={translationEnabled}
           onChange={() => setTranslationEnabled(!translationEnabled)}

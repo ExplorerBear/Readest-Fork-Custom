@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { DEFAULT_PDF_CONTEXT, MIN_PDF_CONTEXT } from '@/services/translators/pdfBudget';
 import React, { useEffect, useState } from 'react';
 import { PiSpinner, PiArrowsClockwise } from 'react-icons/pi';
 import { useEnv } from '@/context/EnvContext';
@@ -87,7 +88,12 @@ const CustomTranslatorEditor: React.FC<CustomTranslatorEditorProps> = ({
   const isOnDevice = draft.type === 'apple-intelligence';
   const isOpenAI = draft.type === 'openai-compatible';
   const isLLM = isOpenAI || isOnDevice;
+  const validContext =
+    !isOpenAI ||
+    draft.pdfContextTokens === undefined ||
+    (Number.isSafeInteger(draft.pdfContextTokens) && draft.pdfContextTokens >= MIN_PDF_CONTEXT);
   const canSave =
+    validContext &&
     !!draft.name.trim() &&
     (isOnDevice || (isOpenAI ? !!draft.baseUrl?.trim() && !!draft.model?.trim() : !!draft.apiKey));
 
@@ -143,6 +149,7 @@ const CustomTranslatorEditor: React.FC<CustomTranslatorEditorProps> = ({
       apiKey: isOnDevice ? undefined : draft.apiKey,
       model: isOpenAI ? draft.model?.trim() : undefined,
       temperature: isLLM ? draft.temperature : undefined,
+      pdfContextTokens: isOpenAI ? draft.pdfContextTokens : undefined,
       thinking: isOpenAI ? draft.thinking : undefined,
     };
     if (!translator && isLLM && getAIService('dictionary')?.id === READEST_CLOUD_AI) {
@@ -276,6 +283,30 @@ const CustomTranslatorEditor: React.FC<CustomTranslatorEditorProps> = ({
                 <option key={id} value={id} />
               ))}
             </datalist>
+          </Field>
+        )}
+        {isOpenAI && (
+          <Field id='ct-pdf-context' label='PDF 翻译上下文（tokens）'>
+            <input
+              className={inputClass}
+              id='ct-pdf-context'
+              type='number'
+              min={MIN_PDF_CONTEXT}
+              step={1}
+              value={draft.pdfContextTokens ?? ''}
+              placeholder={String(DEFAULT_PDF_CONTEXT)}
+              aria-invalid={!validContext}
+              onChange={(e) =>
+                update({
+                  pdfContextTokens: e.target.value === '' ? undefined : Number(e.target.value),
+                })
+              }
+            />
+            <span className={clsx('text-xs', !validContext && 'text-error')}>
+              {validContext
+                ? '留空默认 4096。包含提示词、原文和输出，请勿超过服务端上下文限制。'
+                : '请输入不小于 1024 的整数。'}
+            </span>
           </Field>
         )}
         {isLLM && (

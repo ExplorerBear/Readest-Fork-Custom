@@ -155,6 +155,7 @@ import AutoScrollSpeedOverlay from './AutoScrollSpeedOverlay';
 import Spinner from '@/components/Spinner';
 import KOSyncConflictResolver from './KOSyncResolver';
 import ImageViewer from './ImageViewer';
+import PdfTranslationPanel from './pdf/PdfTranslationPanel';
 import ImageContextMenu from './ImageContextMenu';
 import TableViewer from './TableViewer';
 import ExternalLinkConfirm from './ExternalLinkConfirm';
@@ -245,6 +246,10 @@ const FoliateViewer: React.FC<{
   const { applyBackgroundTexture } = useBackgroundTexture();
   const { applyEinkMode } = useEinkMode();
   const bookData = getBookData(bookKey);
+  const [pdfColumns, setPdfColumns] = useState(false);
+  const pdfTranslation = useReaderStore(
+    (s) => bookData?.book?.format === 'PDF' && !!s.getViewSettings(bookKey)?.translationEnabled,
+  );
   const viewState = getViewState(bookKey);
   const viewSettings = getViewSettings(bookKey);
   // PDF theme colors reach the canvas through CanvasRenderingContext2D.filter,
@@ -1912,6 +1917,7 @@ const FoliateViewer: React.FC<{
           viewState?.loading && 'bg-base-100',
         )}
         style={{
+          ...(pdfTranslation && (pdfColumns ? { left: 0, width: '50%' } : { height: '66%' })),
           paddingTop: scrollMargins.top,
           paddingBottom: scrollMargins.bottom,
           // Keep the whole page area inside the horizontal safe area (#6307).
@@ -1979,6 +1985,14 @@ const FoliateViewer: React.FC<{
         <div className='absolute left-0 top-0 z-10 flex h-full w-full items-center justify-center'>
           <Spinner loading={true} />
         </div>
+      )}
+      {pdfTranslation && (
+        <PdfTranslationPanel
+          bookKey={bookKey}
+          viewRef={viewRef}
+          columns={pdfColumns}
+          onColumns={setPdfColumns}
+        />
       )}
       <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
     </>

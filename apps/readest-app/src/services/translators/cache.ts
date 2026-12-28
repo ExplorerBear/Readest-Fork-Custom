@@ -242,6 +242,55 @@ export const storeInCache = async (
   }
 };
 
+// PDF.js may group adjacent lines differently depending on the rendered viewport.
+// Restore boundaries only when cached originals reproduce the entire page exactly.
+export function matchPdfPage(texts: string[], cache: Map<string, string>) {
+  const page = texts.join(' ');
+  const paths = new Map<number, string>([[0, '']]);
+  for (const offset of paths.keys()) {
+    if (offset > page.length) break;
+    for (const [source, value] of cache) {
+      if (!source || !value || !page.startsWith(source, offset)) continue;
+      const end = offset + source.length;
+      if (end !== page.length && page[end] !== ' ') continue;
+      const next = end + 1;
+      if (!paths.has(next)) paths.set(next, source);
+    }
+  }
+  if (!page || !paths.has(page.length + 1)) return;
+  const originals: string[] = [];
+  for (let end = page.length + 1; end > 0; ) {
+    const source = paths.get(end)!;
+    originals.push(source);
+    end -= source.length + 1;
+  }
+  originals.reverse();
+  if (originals.join(' ') !== page) return;
+  return { originals, values: originals.map((t) => cache.get(t)!) };
+}
+
+export async function readPdfCache(provider: string, sourceLang: string, targetLang: string) {
+  const db = await openDatabase();
+  try {
+    const entries = await new Promise<CacheEntry[]>((resolve, reject) => {
+      const request = db
+        .transaction(STORE_NAME)
+        .objectStore(STORE_NAME)
+        .index('provider')
+        .getAll(provider);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    return new Map(
+      entries
+        .filter((e) => e.sourceLang === sourceLang && e.targetLang === targetLang)
+        .map((e) => [e.originalText, e.translation]),
+    );
+  } finally {
+    db.close();
+  }
+}
+
 export interface CacheFilterOptions {
   provider?: string;
   maxAge?: number;

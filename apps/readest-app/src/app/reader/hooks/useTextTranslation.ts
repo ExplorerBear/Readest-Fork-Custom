@@ -220,6 +220,7 @@ export function useTextTranslation(
   // A book is not translated into its own language: Translate To can be changed
   // to it while translation is on, and back.
   const translationEnabled =
+    book?.format !== 'PDF' &&
     !!viewSettings?.translationEnabled &&
     !isSameLang(book?.primaryLanguage, targetLang || getLocale());
   const enabled = useRef(translationEnabled);

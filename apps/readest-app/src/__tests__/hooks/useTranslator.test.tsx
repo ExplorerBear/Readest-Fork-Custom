@@ -196,6 +196,36 @@ describe('translations of a book synced with Book Data', () => {
     useCustomTranslatorStore.setState({ translators: [llm], prompts: [], loaded: true });
   });
 
+  it('reuses PDF paragraphs on return and isolates pages and EPUB', async () => {
+    h.destinations = [];
+    generateTextMock.mockResolvedValue({ text: 'Bonjour' });
+    const { hook } = await translateOn(device());
+    generateTextMock.mockClear();
+    const read = (pageIndex: number) =>
+      hook.result.current.translate(['Hello'], {
+        pdf: { pageIndex, provider: options.provider, signal: new AbortController().signal },
+      });
+    await act(async () => {
+      await read(4);
+      await read(5);
+      expect(await read(4)).toEqual(['Bonjour']);
+      // A partially translated book should not issue requests during restoration.
+      expect(
+        await hook.result.current.translate(['Hello', 'Missing'], {
+          pdf: {
+            pageIndex: 4,
+            provider: options.provider,
+            signal: new AbortController().signal,
+            cacheOnly: true,
+          },
+        }),
+      ).toEqual(['Bonjour', '']);
+    });
+    expect(generateTextMock).toHaveBeenCalledTimes(2);
+    expect(storeInCacheMock.mock.calls.at(-1)?.[4]).toContain('#pdf-v2/book-1/5');
+    hook.unmount();
+  });
+
   it('carries a translation to another device, which does not ask the translator again', async () => {
     const dest = cloud();
     h.destinations = [dest];

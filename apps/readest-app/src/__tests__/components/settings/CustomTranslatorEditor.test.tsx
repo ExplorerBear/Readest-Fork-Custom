@@ -67,6 +67,18 @@ afterEach(() => {
 });
 
 describe('adding an AI service', () => {
+  it('validates and stores a per-service PDF token budget', () => {
+    render(<CustomTranslatorEditor parentLabel='' targetLang='en' onBack={() => {}} />);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Local' } });
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'm' } });
+    const input = screen.getByLabelText(/PDF 翻译上下文/);
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: '512' } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '8192' } });
+    fireEvent.click(save);
+    expect(useCustomTranslatorStore.getState().translators[0]?.pdfContextTokens).toBe(8192);
+  });
   it("leaves a reader who asked Readest Cloud's AI on it, with their other settings", async () => {
     expect(asked()).toEqual(['Readest Cloud AI', 'Readest Cloud AI']);
     await add();

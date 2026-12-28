@@ -50,6 +50,22 @@ export async function makeHtmlBook(file: File): Promise<BookDoc> {
     .toLowerCase();
   const dir = dirAttr === 'rtl' ? 'rtl' : 'ltr';
   for (const el of Array.from(doc.getElementsByClassName(SINGLEFILE_HIDDEN_CLASS))) el.remove();
+  // Readability can discard short lines and duplicate the navigation. A
+  // bilingual export has an explicit body, still subject to the HTML allowlist.
+  const bilingual = doc.querySelector('main#readest-bilingual-v1');
+  if (bilingual) {
+    return buildHtmlBook(
+      sanitizeHtml(bilingual.innerHTML),
+      {
+        title: documentTitle || file.name,
+        author: doc.querySelector('meta[name="author"]')?.getAttribute('content') || '',
+        language: language || 'zh-Hans',
+        identifier: file.name,
+      },
+      null,
+      dir,
+    );
+  }
   liftWrappedHeadings(doc);
 
   // Readability edits the document in place, so keep the body for the case

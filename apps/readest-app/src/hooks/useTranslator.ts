@@ -20,6 +20,7 @@ import {
   releaseBookTranslations,
 } from '@/services/translators/bookSync';
 import { polish, preprocess } from '@/services/translators';
+import { readPdfCache, matchPdfPage } from '@/services/translators/cache';
 import { eventDispatcher } from '@/utils/event';
 import { getLocale } from '@/utils/misc';
 import { useEnv } from '@/context/EnvContext';
@@ -92,16 +93,41 @@ export function useTranslator({
   const translate = useCallback(
     async (
       input: string[],
-      options?: { source?: string; target?: string; useCache?: boolean },
+      options?: {
+        source?: string;
+        target?: string;
+        useCache?: boolean;
+        pdf?: {
+          pageIndex: number;
+          signal: AbortSignal;
+          provider: string;
+          cacheOnly?: boolean;
+          line?: number;
+          continuation?: () => Promise<{ before: string; after: string }>;
+          onMatchedPage?: (texts: string[]) => void;
+        };
+      },
     ): Promise<string[]> => {
       const sourceLanguage = options?.source || sourceLang;
       const targetLanguage = options?.target || targetLang || getLocale();
       const useCache = options?.useCache ?? false;
-      const context = { promptId, bookTitle, bookAuthor };
+      const pdf = options?.pdf;
+      const context = { promptId, bookTitle, bookAuthor, ...(pdf && { pdfTranslation: true }) };
       const activeTranslator = translators.find((t) => t.name === selectedProvider);
-      const cacheProvider =
+      if (
+        pdf &&
+        (!activeTranslator?.supportsPdfTranslation ||
+          selectedProvider !== pdf.provider ||
+          !bookHash)
+      ) {
+        throw new Error('PDF translation requires the selected OpenAI-compatible translator');
+      }
+      const namespace =
         activeTranslator?.getCacheKey?.(sourceLanguage, targetLanguage, context) ??
         selectedProvider;
+      // The existing persistent cache and book sync now index each PDF
+      // paragraph by book, physical page, model, prompt, languages and text.
+      const cacheProvider = pdf ? `${namespace}#pdf-v2/${bookHash}/${pdf.pageIndex}` : namespace;
       const textsToTranslate = enablePreprocessing ? preprocess(input) : input;
 
       if (textsToTranslate.length === 0 || textsToTranslate.every((t) => !t?.trim())) {
@@ -113,12 +139,57 @@ export function useTranslator({
       const book = bookHash
         ? openBookTranslations(await envConfig.getAppService(), bookHash)
         : undefined;
+      // Only refresh old sentence continuations, keeping the book's other cache entries.
+      const first =
+        pdf &&
+        pdf.pageIndex > 0 &&
+        (pdf.cacheOnly || pdf.line === 0) &&
+        /^[a-z]/.test(input[0] ?? '')
+          ? input[0]
+          : undefined;
+      const cacheText = (text: string) =>
+        first && text === first ? '[continuation-v3] ' + text : text;
       const keyOf = (text: string) =>
-        getCacheKey(text, sourceLanguage, targetLanguage, cacheProvider);
+        getCacheKey(cacheText(text), sourceLanguage, targetLanguage, cacheProvider);
+
+      // Rebuild PDF progress from the actual saved paragraphs. A cache miss
+      // must never start inference while a whole-book job is paused.
+      if (pdf?.cacheOnly) {
+        // One indexed read per physical page, not one IDB connection per paragraph.
+        const cached = await readPdfCache(cacheProvider, sourceLanguage, targetLanguage).catch(
+          () => undefined,
+        );
+        const values = await Promise.all(
+          textsToTranslate.map(async (text) => {
+            pdf.signal.throwIfAborted();
+            return (
+              (cached
+                ? cached.get(cacheText(text))
+                : await getFromCache(
+                    cacheText(text),
+                    sourceLanguage,
+                    targetLanguage,
+                    cacheProvider,
+                  )) ||
+              (await book?.get(keyOf(text))) ||
+              ''
+            );
+          }),
+        );
+        if (!first && cached && pdf.onMatchedPage && values.some((v) => !v)) {
+          const match = matchPdfPage(input, cached);
+          pdf.signal.throwIfAborted();
+          if (match) {
+            pdf.onMatchedPage(match.originals);
+            return match.values;
+          }
+        }
+        return values;
+      }
 
       const cacheTranslation = async (text: string, translation: string) => {
         const saved = await storeInCache(
-          text,
+          cacheText(text),
           translation,
           sourceLanguage,
           targetLanguage,
@@ -138,7 +209,7 @@ export function useTranslator({
           if (!text?.trim()) return;
 
           const cachedTranslation = await getFromCache(
-            text,
+            cacheText(text),
             sourceLanguage,
             targetLanguage,
             cacheProvider,
@@ -162,7 +233,7 @@ export function useTranslator({
       if (textsNeedingTranslation.length === 0) {
         const results = await Promise.all(
           textsToTranslate.map((text) =>
-            getFromCache(text, sourceLanguage, targetLanguage, cacheProvider).then(
+            getFromCache(cacheText(text), sourceLanguage, targetLanguage, cacheProvider).then(
               (cached) => cached || text,
             ),
           ),
@@ -177,14 +248,32 @@ export function useTranslator({
         if (!activeTranslator) {
           throw new Error(`No translator found for provider: ${selectedProvider}`);
         }
+        const nearby = await pdf?.continuation?.();
+        let previousTranslation: string | undefined;
+        if (pdf && nearby?.before) {
+          const prev = await readPdfCache(
+            `${namespace}#pdf-v2/${bookHash}/${pdf.pageIndex - 1}`,
+            sourceLanguage,
+            targetLanguage,
+          ).catch(() => undefined);
+          const matches = Array.from(prev ?? []).filter(([source]) =>
+            source.endsWith(nearby.before),
+          );
+          if (matches.length === 1)
+            previousTranslation = matches[0]![1]
+              .split(/[。！？]/)
+              .at(-1)
+              ?.trim()
+              .slice(-60);
+        }
         const translatedTexts = await activeTranslator.translate(
           textsNeedingTranslation,
           sourceLanguage,
           targetLanguage,
           token,
           useCache,
-          undefined,
-          context,
+          pdf?.signal,
+          nearby ? { ...context, pdfContext: { ...nearby, previousTranslation } } : context,
         );
 
         await Promise.all(
@@ -206,7 +295,7 @@ export function useTranslator({
               if (!originalText?.trim()) return;
 
               const cachedTranslation = await getFromCache(
-                originalText,
+                cacheText(originalText),
                 sourceLanguage,
                 targetLanguage,
                 cacheProvider,
@@ -222,7 +311,7 @@ export function useTranslator({
         setLoading(false);
         return enablePolishing ? polish(results, targetLanguage) : results;
       } catch (err) {
-        if (err instanceof Error && err.message.includes(ErrorCodes.DAILY_QUOTA_EXCEEDED)) {
+        if (!pdf && err instanceof Error && err.message.includes(ErrorCodes.DAILY_QUOTA_EXCEEDED)) {
           eventDispatcher.dispatch('toast', {
             timeout: 5000,
             message: _(
@@ -258,6 +347,8 @@ export function useTranslator({
       bookTitle,
       bookAuthor,
       bookHash,
+      enablePreprocessing,
+      enablePolishing,
       envConfig,
     ],
   );

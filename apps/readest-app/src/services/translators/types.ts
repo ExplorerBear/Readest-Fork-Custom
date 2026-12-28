@@ -36,6 +36,7 @@ export interface TranslationProvider {
    * Batching providers raise it so enough paragraphs queue up to fill a batch.
    */
   concurrency?: number;
+  supportsPdfTranslation?: boolean;
   /** Only works in the native apps (the endpoint sends no CORS headers). */
   requiresApp?: boolean;
   /**
@@ -57,6 +58,8 @@ export interface TranslationProvider {
 
 /** Book-level context forwarded to providers that can use it (LLMs). */
 export interface TranslationContext {
+  pdfTranslation?: boolean;
+  pdfContext?: { before: string; after: string; previousTranslation?: string };
   promptId?: string;
   bookTitle?: string;
   bookAuthor?: string;
