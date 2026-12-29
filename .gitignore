@@ -65,3 +65,26 @@ apps/readest.koplugin/native/localsend-bin/target/
 
 /.selfhost/
 /dist-selfhost/
+
+# Signing keys and local credentials (*.pem and .env*.local are covered above)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.dpapi
+*.key
+*.p8
+key.properties
+keystore.properties
+.readest-signing/
+id_rsa
+id_ed25519
+.env.production
+.env.secrets
+credentials.json
+service-account*.json
+
+# Android packages and signature sidecars
+*.apk
+*.aab
+*.idsig
