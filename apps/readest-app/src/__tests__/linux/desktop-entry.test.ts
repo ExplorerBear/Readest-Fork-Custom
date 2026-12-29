@@ -17,7 +17,7 @@ const { linux } = (
 ).bundle;
 
 describe.each(['deb', 'rpm'] as const)('%s desktop entry', (target) => {
-  const entry = read(linux[target].desktopTemplate).split('\n');
+  const entry = read(linux[target].desktopTemplate).split(/\r?\n/);
 
   it('takes the files and links it is opened with', () => {
     expect(entry).toContain('Exec={{exec}} %U');

@@ -40,25 +40,38 @@ const sweep = (args: string[] = [], prepare?: (main: string) => void) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clean-merged-')));
   dirs.push(root);
   const main = path.join(root, 'readest');
-  const bin = path.join(root, 'bin');
   const worktree = path.join(root, 'readest-fix-x');
   fs.mkdirSync(main);
-  fs.mkdirSync(bin);
   git(main, 'init -q -b main');
   fs.writeFileSync(path.join(main, 'file.txt'), 'committed');
   git(main, 'add file.txt');
   git(main, 'commit -q -m first');
   git(main, 'worktree add -q -b fix/x ../readest-fix-x');
   const pr = JSON.stringify([{ merged_at: '2026-01-01', sha: git(main, 'rev-parse HEAD') }]);
-  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho '${pr}'\n`, { mode: 0o755 });
+  // Mock only gh in the child process. Windows cannot execute a POSIX shell fixture.
+  const runner = `
+import runpy, subprocess, sys
+pr = sys.argv.pop(1)
+sys.argv.pop(0)
+run = subprocess.run
+def with_gh(args, **kwargs):
+    if args[0] == 'gh':
+        return subprocess.CompletedProcess(args, 0, pr, '')
+    return run(args, **kwargs)
+subprocess.run = with_gh
+runpy.run_path(sys.argv[0], run_name='__main__')
+`;
   prepare?.(main);
 
-  const { status, stdout, stderr } = spawnSync('python3', ['-I', SCRIPT, ...args], {
-    cwd: main,
-    encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env['PATH']}` },
-  });
-  return { status, stdout, stderr, kept: fs.existsSync(worktree) };
+  const { status, stdout, stderr } = spawnSync(
+    process.platform === 'win32' ? 'python' : 'python3',
+    ['-I', '-c', runner, pr, SCRIPT, ...args],
+    {
+      cwd: main,
+      encoding: 'utf8',
+    },
+  );
+  return { status, stdout: stdout.replace(/\r\n/g, '\n'), stderr, kept: fs.existsSync(worktree) };
 };
 
 describe('clean-merged-worktrees', () => {

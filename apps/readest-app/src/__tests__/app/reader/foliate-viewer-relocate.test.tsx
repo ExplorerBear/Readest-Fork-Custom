@@ -66,6 +66,7 @@ vi.mock('@/types/view', () => ({
   wrappedFoliateView: (view: HTMLElement) =>
     Object.assign(view, { open: () => new Promise(() => {}) }),
 }));
+vi.mock('@/app/reader/components/pdf/PdfTranslationPanel', () => ({ default: () => null }));
 vi.mock('@/services/constants', () => ({ BOOK_IDS_SEPARATOR: ',' }));
 vi.mock('@/services/transformService', () => ({}));
 vi.mock('@/app/reader/utils/wordlensSection', () => ({}));

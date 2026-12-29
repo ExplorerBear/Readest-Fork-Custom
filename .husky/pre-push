@@ -1,3 +1,11 @@
-pnpm -C apps/readest-app format:check
+node scripts/check-staged-secrets.mjs --pre-push "$1" || exit 1
+if ! command -v pnpm >/dev/null 2>&1 && [ -x .selfhost/tools/node_modules/.bin/pnpm ]; then
+  export PATH="$PWD/.selfhost/tools/node_modules/.bin:$PATH"
+fi
+if [ "$(git config --get core.autocrlf)" = true ]; then
+  node scripts/check-index-format.mjs
+else
+  pnpm -C apps/readest-app format:check
+fi
 pnpm -C apps/readest-app lint
-pnpm -C apps/readest-app test
+pnpm -C apps/readest-app test --run

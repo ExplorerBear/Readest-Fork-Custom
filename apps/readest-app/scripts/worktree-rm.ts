@@ -21,7 +21,9 @@ const worktreePath = path.join(path.dirname(repoRoot), dirName);
 
 // Check the worktree exists
 const worktrees = execSync('git worktree list --porcelain', { encoding: 'utf8', cwd: repoRoot });
-const found = worktrees.split('\n').some((line) => line === `worktree ${worktreePath}`);
+const found = worktrees
+  .split(/\r?\n/)
+  .some((line) => line.startsWith('worktree ') && path.normalize(line.slice(9)) === worktreePath);
 if (!found) {
   console.error(`error: no worktree found at ${worktreePath}`);
   process.exit(1);

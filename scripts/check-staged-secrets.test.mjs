@@ -71,4 +71,53 @@ test('scan staged changes without exposing credentials', (t) => {
     assert.match(scan(1), /sensitive filename/);
     git('rm', '--cached', '-q', name);
   }
+  // The original credential was deleted from the tip but remains in its parent.
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@localhost',
+    '-c',
+    'commit.gpgsign=false',
+    '-c',
+    'core.hooksPath=.unused',
+    'commit',
+    '-qm',
+    'remove fixture',
+  );
+  const tip = git('rev-parse', 'HEAD').toString().trim();
+  const parent = git('rev-parse', 'HEAD^').toString().trim();
+  const push = (base) =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./check-staged-secrets.mjs', import.meta.url)), '--pre-push', 'fork'],
+      {
+        cwd,
+        env,
+        encoding: 'utf8',
+        input: ['refs/heads/main', tip, 'refs/heads/main', base].join(' ') + '\n',
+      },
+    );
+  assert.equal(push(parent).status, 0);
+  git('update-ref', 'refs/remotes/fork/main', parent);
+  assert.equal(push('0'.repeat(40)).status, 0);
+  git('checkout', '--orphan', 'other');
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@localhost',
+    '-c',
+    'commit.gpgsign=false',
+    '-c',
+    'core.hooksPath=.unused',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'independent',
+  );
+  const rejected = push(git('rev-parse', 'HEAD').toString().trim());
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /access token/);
+  assert.ok(!rejected.stderr.includes(fake));
 });

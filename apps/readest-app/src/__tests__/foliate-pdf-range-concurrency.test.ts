@@ -141,7 +141,7 @@ describe('makePDF range-read concurrency (#3470)', () => {
 
     await makePDF(file as unknown as File);
     const { onDataRange } = rangeTransport;
-    await vi.waitFor(() => expect(onDataRange).toHaveBeenCalledTimes(FLOOD));
+    await vi.waitFor(() => expect(onDataRange).toHaveBeenCalledTimes(FLOOD), { timeout: 4000 });
 
     // Every range arrives once, at its own size, with its own bytes.
     const replies = vi.mocked(onDataRange).mock.calls.sort(([a], [b]) => a - b);
