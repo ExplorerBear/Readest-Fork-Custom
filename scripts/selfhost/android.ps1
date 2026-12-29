@@ -1,3 +1,4 @@
+param([switch]$PreparedBear)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 Set-Location $root
@@ -25,7 +26,7 @@ $version = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
 if (!(Test-Path "$tools\node_modules\.bin\pnpm.cmd") -or "pnpm@$(pnpm.cmd -v)" -ne $version) {
     Invoke-AndroidStep npm.cmd install --prefix $tools $version
 }
-Invoke-AndroidStep git.exe submodule update --init --recursive -- packages apps/readest-app/src-tauri/plugins
+if (!$PreparedBear) { Invoke-AndroidStep git.exe submodule update --init --recursive -- packages apps/readest-app/src-tauri/plugins }
 Invoke-AndroidStep pnpm.cmd install --frozen-lockfile
 Set-Location apps/readest-app
 Invoke-AndroidStep pnpm.cmd setup-vendors
@@ -36,12 +37,31 @@ if (!(Test-Path "$android\gradlew.bat")) {
     Move-Item -LiteralPath $android -Destination $backup
     try {
         Invoke-AndroidStep pnpm.cmd tauri android init --ci --skip-targets-install
-        Invoke-AndroidStep pnpm.cmd tauri icon ../../data/icons/readest-book.png -o "$root\.selfhost\icons"
+        $art = if ($PreparedBear) { '../../scripts/bear/icon.png' } else { '../../data/icons/readest-book.png' }
+        Invoke-AndroidStep pnpm.cmd tauri icon $art --output "$root\.selfhost\icons"
         Copy-Item "$root\.selfhost\icons\android\*" "$android\app\src\main\res" -Recurse -Force
     } finally {
         if (!(Test-Path $android)) { New-Item -ItemType Directory $android | Out-Null }
         Copy-Item "$backup\*" $android -Recurse -Force
     }
+}
+if ($PreparedBear) {
+    Copy-Item "$root\.selfhost\icons\icon.ico" public/favicon.ico -Force
+    $res = "$android\app\src\main\res"
+    # The upstream TV-density vector otherwise wins over the new launcher PNGs.
+    $tvIcon = "$res\mipmap-tvdpi\ic_launcher_foreground.xml"
+    if (Test-Path $tvIcon) {
+        Move-Item -LiteralPath $tvIcon -Destination "$root\.selfhost\original-tvdpi.xml" -Force
+    }
+    # Keep the book inside the launcher's safe area under circular masks.
+    @'
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background"/>
+  <foreground><inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="8%"/></foreground>
+</adaptive-icon>
+'@ | Set-Content "$res\mipmap-anydpi-v26\ic_launcher.xml" -Encoding UTF8
+    '<resources><color name="ic_launcher_background">#86BAA5</color></resources>' |
+        Set-Content "$res\values\ic_launcher_background.xml" -Encoding UTF8
 }
 if (Test-Path "$android\keystore.properties") { throw 'Existing Gradle signing config found. Refusing to mix identities.' }
 $apk = "$android\app\build\outputs\apk\universal\release\app-universal-release-unsigned.apk"

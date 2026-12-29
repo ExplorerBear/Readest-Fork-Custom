@@ -1,0 +1,45 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import { renderHook } from '@testing-library/react';
+
+describe('Bear Reader guest mode', () => {
+  it('ignores an old Readest session and leaves other storage untouched', async () => {
+    for (const key of ['user', 'token', 'refresh_token', 'sb-readest-auth-token']) {
+      localStorage.setItem(key, 'test');
+    }
+    localStorage.setItem('unrelated', 'keep');
+    const { useAuth, AuthProvider } = await import('@/context/AuthContext');
+    const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    result.current.login('test', {} as never);
+    expect(await result.current.refresh()).toBe(false);
+    expect(result.current.token).toBeNull();
+    expect(result.current.user).toBeNull();
+    expect(localStorage.getItem('unrelated')).toBe('keep');
+    for (const key of ['user', 'token', 'refresh_token', 'sb-readest-auth-token']) {
+      expect(localStorage.getItem(key)).toBeNull();
+    }
+  });
+
+  it('does not send credentials or initialize PostHog even with previous consent', async () => {
+    const network = vi.fn();
+    vi.stubGlobal('fetch', network);
+    try {
+      localStorage.setItem('readest-telemetry-decision', 'opt-in');
+      const { initPostHog } = await import('@/context/PHContext');
+      const posthog = (await import('posthog-js')).default;
+      const init = vi.spyOn(posthog, 'init');
+      initPostHog();
+      expect(init).not.toHaveBeenCalled();
+      const { supabase } = await import('@/utils/supabase');
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: 'test@example.invalid', password: 'dummy',
+      });
+      expect(error).toBeTruthy();
+      expect(data.session).toBeNull();
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+});

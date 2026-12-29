@@ -1,3 +1,4 @@
+param([switch]$PreparedBear)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 Set-Location $root
@@ -21,10 +22,14 @@ if (!(Test-Path "$tools\node_modules\.bin\pnpm.cmd") -or "pnpm@$(pnpm.cmd -v)" -
     Invoke-BuildStep npm.cmd install --prefix $tools $version
 }
 Invoke-BuildStep cargo.exe --version
-Invoke-BuildStep git.exe submodule update --init --recursive -- packages apps/readest-app/src-tauri/plugins
+if (!$PreparedBear) { Invoke-BuildStep git.exe submodule update --init --recursive -- packages apps/readest-app/src-tauri/plugins }
 Invoke-BuildStep pnpm.cmd install --frozen-lockfile
 Set-Location apps/readest-app
 Invoke-BuildStep pnpm.cmd setup-vendors
+if ($PreparedBear) {
+    Invoke-BuildStep pnpm.cmd tauri icon ../../scripts/bear/icon.png --output src-tauri/icons
+    Copy-Item src-tauri/icons/icon.ico public/favicon.ico -Force
+}
 $target = 'x86_64-pc-windows-msvc'
 $started = Get-Date
 Invoke-BuildStep pnpm.cmd tauri build --target $target --bundles nsis --config "$PSScriptRoot\windows.json"
