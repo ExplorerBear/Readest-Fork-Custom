@@ -63,20 +63,20 @@ export function renderedPdfSource(
         layout = await recoverPdfLayout(active, async () =>
           book.getPageThumbnail?.(index, 1000),
         ).catch(() => undefined);
+      // A visible layer can be scaled or still settling during a cold open.
+      // Use the same detached geometry as background extraction before caching it.
+      if (signal && !signal.aborted && active && (layout || book.getPageThumbnail)) {
+        await extractPdfPages(
+          book,
+          { readPage: () => null },
+          pages,
+          () => index,
+          signal,
+          () => {},
+          index,
+        ).catch(() => undefined);
+      }
       if (layout && !signal?.aborted) {
-        // For quarter-turned pages use the same normalized text layer as
-        // continuous reading. Never change the active viewer's selection DOM.
-        if (signal && Number(active?.getAttribute('data-main-rotation'))) {
-          await extractPdfPages(
-            book,
-            { readPage: () => null },
-            pages,
-            () => index,
-            signal,
-            () => {},
-            index,
-          ).catch(() => undefined);
-        }
         ready.set(index, layout);
         if (ready.size > 12) ready.delete(ready.keys().next().value!);
       }

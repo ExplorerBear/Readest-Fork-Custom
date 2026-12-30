@@ -1,3 +1,4 @@
+import { shortPdfTail } from './pdfBudget';
 import { TranslationCache } from './types';
 
 const DB_NAME = 'TranslationCache';
@@ -245,6 +246,8 @@ export const storeInCache = async (
 // PDF.js may group adjacent lines differently depending on the rendered viewport.
 // Restore boundaries only when cached originals reproduce the entire page exactly.
 export function matchPdfPage(texts: string[], cache: Map<string, string>) {
+  // Legacy page matching cannot represent versioned cross-page cache keys.
+  if (texts.some(shortPdfTail)) return;
   const page = texts.join(' ');
   const paths = new Map<number, string>([[0, '']]);
   for (const offset of paths.keys()) {

@@ -21,6 +21,8 @@ it('restores exact cached PDF boundaries across viewport changes', () => {
   });
   expect(matchPdfPage(['A', 'B'], cache)?.values).toEqual(['乙']);
   expect(matchPdfPage(['A B D'], cache)).toBeUndefined();
+  const tail = 'Limit the current. This permits external';
+  expect(matchPdfPage([tail], new Map([[tail, 'old']]))).toBeUndefined();
 });
 
 const sample: BilingualBook = {

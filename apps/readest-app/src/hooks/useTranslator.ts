@@ -152,7 +152,7 @@ export function useTranslator({
         first && text === first
           ? '[continuation-v5] ' + text
           : pdf && shortPdfTail(text)
-            ? '[clause-v1] ' + text
+            ? '[clause-v2] ' + text
             : text;
       const keyOf = (text: string) =>
         getCacheKey(cacheText(text), sourceLanguage, targetLanguage, cacheProvider);
