@@ -1,3 +1,4 @@
+import { displayedMath } from './pdfSpatial';
 import type { PdfAnalysis, PdfBand, Bounds } from './pdfAnalysis';
 import { getPdfPageText } from './pdfText';
 
@@ -190,7 +191,12 @@ function measureRegions(
     const a = Math.min(...boxes.slice(start, end).map((b) => b.top));
     const b = Math.max(...boxes.slice(start, end).map((b) => b.bottom));
     const band = boxes[start]?.band;
-    if (band && layout?.columns && (band.left > layout.columns || band.right < layout.columns)) {
+    if (
+      band &&
+      (layout?.cuts ?? (layout?.columns ? [layout.columns] : [])).some(
+        (x) => band.left > x || band.right < x,
+      )
+    ) {
       areas.push({
         start,
         end,
@@ -417,6 +423,11 @@ export function pdfParagraphs(layer: Element, layout?: PdfAnalysis) {
         (b) =>
           y >= b.top - 0.001 &&
           y <= b.bottom + 0.001 &&
+          !(layout.cuts ?? (layout.columns ? [layout.columns] : [])).some(
+            (x) =>
+              (b.left >= x && box!.left < x && box!.right <= b.left) ||
+              (b.right <= x && box!.left >= b.right && box!.right > x),
+          ) &&
           box!.left < b.right + 0.012 &&
           box!.right > b.left - 0.012,
       );
@@ -452,6 +463,7 @@ export function pdfParagraphs(layer: Element, layout?: PdfAnalysis) {
       }
       return preserve(box.band.kind);
     }
+    if (!command && !mono && displayedMath(text)) return preserve('formula');
     if (illustration) {
       const { em: titleSize, bottom: last, table } = illustration;
       if (
@@ -509,6 +521,8 @@ export function pdfParagraphs(layer: Element, layout?: PdfAnalysis) {
     )
       return preserve('code');
     const table =
+      !layout?.columns &&
+      !layout?.cuts?.length &&
       short &&
       ((gaps >= 2 && /[\p{L}\d]/u.test(text)) ||
         (top >= tableBottom - 2 &&
@@ -547,7 +561,7 @@ export function pdfParagraphs(layer: Element, layout?: PdfAnalysis) {
     separate,
     caption,
     omit,
-    layout?.columns,
+    layout?.cuts ?? layout?.columns,
     !!layout?.bands.some((b) => b.kind !== 'code'),
   )
     .split(/\n+/)

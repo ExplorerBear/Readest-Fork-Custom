@@ -1,3 +1,4 @@
+import { columnCuts, detectFractions, detectTables, detectDrawings } from './pdfSpatial';
 // All coordinates are fractions of the rotated viewport. Only compact evidence
 // survives a page visit. PDF.js retains ownership of fonts, operators and pages.
 type Matrix = ArrayLike<number>;
@@ -21,12 +22,13 @@ export type InspectPdfPage = <T>(
 ) => Promise<T>;
 export type Bounds = { left: number; right: number; top: number; bottom: number };
 type Mark = Bounds & { image?: boolean; fill?: boolean };
-type Run = Bounds & { text: string; size: number; vertical: boolean };
+export type Run = Bounds & { text: string; size: number; vertical: boolean };
 export type PdfBand = Bounds & { kind: 'figure' | 'table' | 'code' | 'formula' };
 export type PdfAnalysis = {
   margins: Run[];
   bands: PdfBand[];
   columns?: number;
+  cuts?: number[];
   width: number;
   height: number;
 };
@@ -271,12 +273,16 @@ export function analyzeGeometry(
   // Only use a gutter when multiple long, independent lines end on both
   // sides of it. Tables and indented lists must not trigger column ordering.
   const prose = body.filter((r) => r.text.length > 18 && !r.vertical);
-  const gutter = [0.5, 0.48, 0.52].find(
-    (x) =>
-      prose.filter((r) => r.right < x && r.left < 0.3).length >= 5 &&
-      prose.filter((r) => r.left > x && r.right > 0.7).length >= 5 &&
-      prose.filter((r) => r.left < x - 0.01 && r.right > x + 0.01).length <= 3,
-  );
+  detectTables(body, bands);
+  const cuts = columnCuts(body, bands);
+  const gutter =
+    cuts[0] ??
+    [0.5, 0.48, 0.52].find(
+      (x) =>
+        prose.filter((r) => r.right < x && r.left < 0.3).length >= 5 &&
+        prose.filter((r) => r.left > x && r.right > 0.7).length >= 5 &&
+        prose.filter((r) => r.left < x - 0.01 && r.right > x + 0.01).length <= 3,
+    );
   if (gutter) {
     // A framed drawing can share its entire height with prose in the other column.
     // Require enclosed artwork and short labels confined to one side of the gutter.
@@ -338,9 +344,14 @@ export function analyzeGeometry(
       }
     }
   }
+  if (marks.length < 5000) {
+    detectFractions(body, shapes, bands);
+    detectDrawings(body, shapes, bands);
+  }
   return {
     width,
     height,
+    cuts: cuts.length ? cuts : undefined,
     bands,
     margins,
     columns: bands.some((b) => b.left < (gutter ?? 0) && b.right > (gutter ?? 1))
@@ -422,7 +433,7 @@ export async function recoverPdfLayout(
   const page = layer.getBoundingClientRect();
   if (!page.width || !page.height) return;
   const spans = Array.from(layer.querySelectorAll('span'));
-  if (!spans.some((s) => title.test(s.textContent?.trim() || ''))) return;
+  const captioned = spans.some((s) => title.test(s.textContent?.trim() || ''));
   const runs: Run[] = [];
   for (const s of spans) {
     const text = s.textContent?.trim();
@@ -438,8 +449,17 @@ export async function recoverPdfLayout(
       right: (r.right - page.left) / page.width,
     });
   }
+  const textOnly = analyzeGeometry(page.width, page.height, runs, [], []);
+  const usable = textOnly.bands.length || textOnly.columns ? textOnly : undefined;
+  if (
+    !captioned &&
+    !runs.some((r) => r.vertical) &&
+    runs.filter((r) => r.text.length <= 14 && !/^\d+$/.test(r.text)).length < 6 &&
+    !textOnly.columns
+  )
+    return usable;
   const blob = await preview();
-  if (!blob) return;
+  if (!blob) return usable;
   const bitmap = await createImageBitmap(blob);
   try {
     const canvas = document.createElement('canvas');
@@ -468,7 +488,7 @@ export async function recoverPdfLayout(
       }
     }
     const result = analyzeGeometry(w, h, runs, marks, []);
-    return result.bands.length ? result : undefined;
+    return result.bands.length || result.columns ? result : usable;
   } finally {
     bitmap.close();
   }

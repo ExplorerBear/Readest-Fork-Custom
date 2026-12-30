@@ -371,13 +371,18 @@ const getSortedText = (
   page: PdfPage,
   sortedLines: PrintedLine[],
   separate?: SeparateRow,
-  split?: number,
+  column?: (line: PrintedLine) => number,
 ): string => {
   const slices = range
     ? new Map(getPdfSlices(range, page).map((slice) => [slice.run, slice]))
     : null;
   const rows = sortedLines.map(({ runs }) => ({ spans: runs.map(({ el }) => el), br: null }));
   const breaks = pageBreaks(rows, separate);
+  if (separate)
+    rows.forEach((row, i) => {
+      if (i && /^[•▪◦‣–]\s*/u.test(row.spans[0]?.textContent?.trim() ?? ''))
+        breaks[i - 1] = 'paragraph';
+    });
   const isSelected = (line?: PrintedLine) => line?.runs.some((run) => !slices || slices.has(run));
   let text = '';
   sortedLines.forEach((line, i) => {
@@ -396,9 +401,7 @@ const getSortedText = (
     }
     const next = sortedLines[i + 1];
     const kind =
-      split && next && line.left < split !== next.left < split
-        ? 'paragraph'
-        : isSelected(next) && breaks[i];
+      column && next && column(line) !== column(next) ? 'paragraph' : isSelected(next) && breaks[i];
     if (kind === 'dehyphenate') text = text.replace(HYPHEN_AT_END, '');
     else if (kind === 'paragraph') text = `${text.trimEnd()}\n`;
     else if (kind === 'space') text += ' ';
@@ -454,7 +457,7 @@ export const getPdfPageText = (
   separate?: SeparateRow,
   caption?: RegExp,
   omit?: Set<Element>,
-  gutter?: number,
+  gutter?: number | number[],
   forceSpatial = false,
 ): string => {
   if (caption) {
@@ -488,38 +491,41 @@ export const getPdfPageText = (
       )
     ) {
       const rows: PrintedLine[] = [];
-      const split = gutter && bounds.left + gutter * bounds.width;
-      const ordered = (
-        split
-          ? visible.flatMap((line) => {
-              const left = line.runs.filter((r) => r.box.left < split);
-              const right = line.runs.filter((r) => r.box.left >= split);
-              if (
-                !left.length ||
-                !right.length ||
-                left.some((r) => r.box.right > split + bounds.width * 0.06)
-              )
-                return [line];
-              return [
-                { ...line, right: Math.max(...left.map((r) => r.box.right)), runs: left },
-                { ...line, left: Math.min(...right.map((r) => r.box.left)), runs: right },
-              ];
-            })
-          : [...visible]
-      ).sort((a, b) => a.top - b.top || a.left - b.left);
-      if (split !== undefined) {
-        // Spanning headings separate independent column runs.
+      const cuts = (Array.isArray(gutter) ? gutter : gutter ? [gutter] : []).map(
+        (x) => bounds.left + x * bounds.width,
+      );
+      const column = (line: PrintedLine) => cuts.filter((x) => line.left >= x).length;
+      const spanning = (line: PrintedLine) =>
+        cuts.some((x) => line.left < x && line.right > x + bounds.width * 0.06);
+      const ordered = visible
+        .flatMap((line) => {
+          if (
+            !cuts.length ||
+            line.runs.some((r) =>
+              cuts.some((x) => r.box.left < x && r.box.right > x + bounds.width * 0.06),
+            )
+          )
+            return [line];
+          const groups = new Map<number, typeof line.runs>();
+          for (const r of line.runs) {
+            const index = cuts.filter((x) => r.box.left >= x).length;
+            if (!groups.has(index)) groups.set(index, []);
+            groups.get(index)!.push(r);
+          }
+          return [...groups.values()].map((runs) => ({
+            ...line,
+            runs,
+            left: Math.min(...runs.map((r) => r.box.left)),
+            right: Math.max(...runs.map((r) => r.box.right)),
+          }));
+        })
+        .sort((a, b) => a.top - b.top || a.left - b.left);
+      if (cuts.length) {
         let begin = 0;
         for (let i = 0; i <= ordered.length; i++) {
-          const line = ordered[i];
-          if (line && !(line.left < split && line.right > split + bounds.width * 0.06)) continue;
-          const section = ordered.slice(begin, i);
-          ordered.splice(
-            begin,
-            section.length,
-            ...section.filter((l) => l.left < split),
-            ...section.filter((l) => l.left >= split),
-          );
+          if (ordered[i] && !spanning(ordered[i]!)) continue;
+          const section = ordered.slice(begin, i).sort((a, b) => column(a) - column(b));
+          ordered.splice(begin, section.length, ...section);
           begin = i + 1;
         }
       }
@@ -527,14 +533,14 @@ export const getPdfPageText = (
         const last = rows.at(-1);
         if (
           last &&
-          (split === undefined || last.left < split === line.left < split) &&
+          column(last) === column(line) &&
           Math.abs(line.top - last.top) < Math.min(heightOf(last), heightOf(line)) * 0.4
         ) {
           last.runs.push(...line.runs);
           last.runs.sort((a, b) => a.box.left - b.box.left);
         } else rows.push({ ...line, runs: [...line.runs] });
       }
-      return getSortedText(null, page, rows, separate, split);
+      return getSortedText(null, page, rows, separate, cuts.length ? column : undefined);
     }
   }
   const measured = omit?.size ? measurePdfPage(textLayer) : undefined;

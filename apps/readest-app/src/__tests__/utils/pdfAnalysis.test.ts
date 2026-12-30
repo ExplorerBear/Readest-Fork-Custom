@@ -253,3 +253,102 @@ it('recovers a ruled table from a small preview only for captioned pages', async
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps an unruled matrix together and leaves the text below it translatable', () => {
+  const cells = Array.from({ length: 5 }, (_, i) => [
+    run('Field', 0.2 + i * 0.02, 0.1, 0.2),
+    run(String(i), 0.2 + i * 0.02, 0.44, 0.49),
+    run('Ready', 0.2 + i * 0.02, 0.7, 0.8),
+  ]).flat();
+  const analysis = analyzeGeometry(1000, 1000, cells, [], []);
+  expect(analysis.bands.map((b) => b.kind)).toEqual(['table']);
+  const rows = layer([
+    ...cells.map(
+      (r) =>
+        [r.text, r.left * 1000, r.top * 1000, (r.right - r.left) * 1000] as [
+          string,
+          number,
+          number,
+          number,
+        ],
+    ),
+    ['The values are stable.', 100, 330],
+  ]);
+  const lines = pdfParagraphs(rows, analysis);
+  expect(lines.filter((_, i) => !keepPdfOriginal(lines, i))).toEqual(['The values are stable.']);
+  expect(pdfRegions(lines).filter((r) => r.end > r.start)).toHaveLength(1);
+});
+it('does not mistake a chapter list for a matrix', () => {
+  const rows = Array.from({ length: 6 }, (_, i) => [
+    run('CHAPTER IV. The river', 0.2 + i * 0.02),
+    run(String(i), 0.2 + i * 0.02, 0.8, 0.85),
+  ]).flat();
+  expect(analyzeGeometry(1000, 1000, rows, [], []).bands).toEqual([]);
+});
+it('clusters connected vector strokes without requiring a title', () => {
+  const labels = [run('IN', 0.24, 0.2, 0.3), run('OUT', 0.27, 0.48, 0.55)];
+  const strokes = Array.from({ length: 10 }, (_, i) => ({
+    left: 0.15 + i * 0.04,
+    right: 0.19 + i * 0.04,
+    top: 0.2,
+    bottom: 0.32,
+  }));
+  const { bands } = analyzeGeometry(1000, 1000, labels, strokes, []);
+  expect(bands.map((b) => b.kind)).toEqual(['figure']);
+  expect(
+    analyzeGeometry(
+      1000,
+      1000,
+      [...labels, run('Long explanations in a shaded text box remain prose.', 0.25)],
+      strokes,
+      [],
+    ).bands,
+  ).toEqual([]);
+});
+it('identifies a fraction by its bar and keeps equations separate from explanations', () => {
+  const analysis = analyzeGeometry(
+    1000,
+    1000,
+    [run('a+b', 0.291, 0.4, 0.49), run('c', 0.305, 0.42, 0.45)],
+    [{ left: 0.39, right: 0.51, top: 0.302, bottom: 0.303 }],
+    [],
+  );
+  expect(analysis.bands[0]?.kind).toBe('formula');
+  const lines = pdfParagraphs(
+    layer([
+      ['The total is calculated below.', 100, 120],
+      ['P max = Σ (V × I)', 200, 180],
+      ['Where V is the voltage.', 100, 220],
+    ]),
+    empty,
+  );
+  expect(lines.map((_, i) => keepPdfOriginal(lines, i))).toEqual([false, true, false]);
+});
+it('finds unequal three-column gutters and orders sections on each side of a spanning heading', () => {
+  const columns = [
+    [0.04, 0.24],
+    [0.31, 0.57],
+    [0.65, 0.96],
+  ] as const;
+  const prose = columns.flatMap(([x, end]) =>
+    Array.from({ length: 6 }, (_, i) => run('This is a line of prose.', 0.2 + i * 0.02, x, end)),
+  );
+  const result = analyzeGeometry(1000, 1000, prose, [], []);
+  expect(result.cuts).toHaveLength(2);
+  const lines = pdfParagraphs(
+    layer([
+      ['A.', 50, 90, 140],
+      ['C.', 320, 90, 140],
+      ['E.', 660, 90, 140],
+      ['B.', 50, 130, 140],
+      ['D.', 320, 130, 140],
+      ['F.', 660, 130, 140],
+      ['Spanning title', 40, 200, 920],
+      ['G.', 50, 260, 140],
+      ['H.', 320, 260, 140],
+      ['I.', 660, 260, 140],
+    ]),
+    result,
+  );
+  expect(lines.join(' ')).toBe('A. B. C. D. E. F. Spanning title G. H. I.');
+});
