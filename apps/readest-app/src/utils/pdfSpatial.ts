@@ -134,12 +134,18 @@ export function displayedMath(text: string) {
   if (/^(?:∫|∑|√|Σ\s*\()/.test(s) && /[=×÷±^∂]/.test(s)) return true;
   const parts = s.split(/[=≈≡≤≥]/);
   const lhs = parts[0]?.trim() || '';
+  // Some technical PDFs encode multiplication as an ASCII x. Require
+  // a numeric coefficient and a symbolic operand, excluding hexadecimal.
+  const product = parts[1]?.trim() ?? '';
+  const asciiProduct =
+    !/^0x/i.test(product) &&
+    /^\d+(?:\.\d+)?\s*x\s*[A-Z][\w()[\]/]*(?:\s*x\s*[A-Z][\w()[\]/]*)*$/.test(product);
   return (
     parts.length === 2 &&
     /^[\p{L}Δ∆][\p{L}\d_/'()[\]., ]{0,23}$/u.test(lhs) &&
     !/\b[a-z]{5,}\b/.test(s) &&
     !/\s[a-z]{4,}\s/i.test(lhs) &&
-    /[∑Σ∫√×÷±^∂]|[+\-−*/]\s*(?:[\d(α-ωA-Z])/u.test(parts[1]!)
+    (asciiProduct || /[∑Σ∫√×÷±^∂]|[+\-−*/]\s*(?:[\d(α-ωA-Z])/u.test(parts[1]!))
   );
 }
 

@@ -15,6 +15,7 @@ import {
   pdfContinuation,
   literalRow,
 } from '@/utils/pdfBlocks';
+import { displayedMath } from '@/utils/pdfSpatial';
 import { protectPdfTerms } from '@/services/translators/pdfBudget';
 
 const run = (text: string, top: number, left = 0.1, right = 0.45) => ({
@@ -351,4 +352,17 @@ it('finds unequal three-column gutters and orders sections on each side of a spa
     result,
   );
   expect(lines.join(' ')).toBe('A. B. C. D. E. F. Spanning title G. H. I.');
+});
+it('recognizes ASCII products without swallowing hex assignments or prose', () => {
+  const lines = pdfParagraphs(
+    layer([
+      ['t(A/B)=0.123xRpxCext', 180, 120],
+      ['Base = 0xABCD', 150, 170],
+      ['The value is 2x higher.', 120, 220],
+    ]),
+    empty,
+  );
+  expect(lines.map((_, i) => keepPdfOriginal(lines, i))).toEqual([true, true, false]);
+  expect(displayedMath('Base = 0xABCD')).toBe(false);
+  expect(displayedMath('t(A/B)=0.123xRpxCext')).toBe(true);
 });
