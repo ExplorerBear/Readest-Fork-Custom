@@ -1,6 +1,12 @@
 import type { LanguageModel } from 'ai';
 import { singleContentsEntry } from '@/app/reader/utils/pdfContentsRows';
-import { pdfBudget, splitPdfPrompt, pdfPromptText, protectPdfTerms } from '../pdfBudget';
+import {
+  reviewPdfAnswer,
+  pdfBudget,
+  splitPdfPrompt,
+  pdfPromptText,
+  protectPdfTerms,
+} from '../pdfBudget';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { getPromptTemplate } from '@/store/customTranslatorStore';
 import { md5Fingerprint } from '@/utils/md5';
@@ -400,10 +406,7 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
             if (!answer.trim()) throw new Error('Empty PDF translation');
             // Some small models drop or paraphrase a marker on retry. Never
             // infer a replacement value. Keep the exact source literal visible.
-            const missing = terms?.missing(answer);
-            parts.push(
-              answer.trim() + (missing?.length ? ' 〔原文 ' + missing.join(' · ') + '〕' : ''),
-            );
+            parts.push(reviewPdfAnswer(chunk, answer.trim()));
           }
           results.push(parts.join('') + (entry ? ' ... ' + entry.page : ''));
         }

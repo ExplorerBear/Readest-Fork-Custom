@@ -21,22 +21,23 @@ export default function PdfExportButtons({
     setSaving(format);
     setMessage('');
     try {
-      const { exportBilingualBook, bilingualMetadata } = await import(
+      const { renderBilingualBook, saveAndroidPdfExport, bilingualMetadata } = await import(
         '@/services/pdfBilingualExport'
       );
       const { title, author } = bilingualMetadata(snapshot.pages.get(0), book?.title, book?.author);
       const { renderPdfRegions } = await import('@/utils/pdfPictures');
-      const pictures: NonNullable<BilingualBook['pictures']> = new Map();
-      if (thumbnail)
-        for (const [index, lines] of snapshot.pages) {
-          const found = await renderPdfRegions(lines, () => thumbnail(index));
-          if (found.length) pictures.set(index, found);
-        }
-      const data = exportBilingualBook({ ...snapshot, title, author, pictures }, format);
+      const data = await renderBilingualBook(
+        { ...snapshot, title, author },
+        format,
+        (index, lines) =>
+          thumbnail ? renderPdfRegions(lines, () => thumbnail(index)) : Promise.resolve([]),
+        (n) => setMessage('生成页面 ' + n + ' / ' + snapshot.count),
+      );
       const filename = makeSafeFilename(title) + '.' + format;
-      const ok = await appService.saveFile(filename, data, {
-        mimeType: format === 'epub' ? 'application/epub+zip' : 'text/html',
-      });
+      setMessage('选择保存位置');
+      const ok = appService.isAndroidApp
+        ? await saveAndroidPdfExport(filename, data, format, (n) => setMessage('写入 ' + n + '%'))
+        : await appService.saveFile(filename, await data.arrayBuffer(), { mimeType: data.type });
       setMessage(ok ? format.toUpperCase() + ' 已导出' : '未保存文件');
     } catch (error) {
       console.error('Failed to export PDF translations', error);

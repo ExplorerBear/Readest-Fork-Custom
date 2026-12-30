@@ -581,9 +581,10 @@ export function keepPdfOriginal(lines: string[], i: number) {
 
 type ReadPage = (index: number) => Promise<string[] | undefined>;
 const margin = /^(?:page\s*)?[-–—]?\s*\d{1,5}\s*[-–—]?(?:\s*(?:of|\/)\s*\d+)?$/i;
-const start = (t: string) => /^[a-z]/.test(t) && !/(?:\.\s*){3,}/.test(t);
+const start = (t: string) =>
+  /^(?:[a-z]|[A-Z]{2,}\w*\b|\d+\s*(?:Hz|[kMG]Hz|[mµμ]?[VA])\b)/.test(t) && !/(?:\.\s*){3,}/.test(t);
 const unfinished = (t: string) =>
-  /[a-zA-Z,\u00ad‐-]$/.test(t) &&
+  /[a-zA-Z,(\u00ad‐-]$/.test(t) &&
   /[a-z]/.test(t) &&
   !/(?:\.\s*){3,}/.test(t) &&
   !/^(?:chapter|part|figure|table|section)\s+[\divx]+\b/i.test(t);
@@ -603,20 +604,30 @@ export async function pdfContinuation(lines: string[], i: number, page: number, 
     after = '';
   if (keepPdfOriginal(lines, i) || pdfBlocks(lines)[i]?.kind === 'caption')
     return { before, after };
-  if (page > 0 && i === edge(lines, false) && start(text)) {
-    const prev = await read(page - 1);
-    if (prev) {
-      const j = edge(prev, true);
-      if (prev[j] && !keepPdfOriginal(prev, j) && unfinished(prev[j]!))
-        before = prev[j]!.slice(-180);
+  const connects = (a: string, b: string) =>
+    unfinished(a) &&
+    start(b) &&
+    (/^[a-z]/.test(b) || /(?:[,(\u00ad‐-]|\b(?:and|or|of|for|to|the|with|at|via|in|up))$/i.test(a));
+  const neighbor = async (direction: number) => {
+    for (let d = 1; d <= 2; d++) {
+      const n = page + direction * d;
+      if (n < 0) break;
+      const other = await read(n);
+      if (!other?.length) break;
+      const j = edge(other, direction < 0);
+      if (other[j]) return keepPdfOriginal(other, j) ? undefined : other[j];
+      // Look past one all-graphic page only with positive layout evidence.
+      if (!pdfBlocks(other).some((b) => b.kind === 'table' || b.kind === 'figure')) break;
     }
+    return;
+  };
+  if (page > 0 && i === edge(lines, false) && start(text)) {
+    const prev = await neighbor(-1);
+    if (prev && connects(prev, text)) before = prev.slice(-180);
   }
   if (i === edge(lines, true) && unfinished(text)) {
-    const next = await read(page + 1);
-    if (next) {
-      const j = edge(next, false);
-      if (next[j] && !keepPdfOriginal(next, j) && start(next[j]!)) after = next[j]!.slice(0, 180);
-    }
+    const next = await neighbor(1);
+    if (next && connects(text, next)) after = next.slice(0, 180);
   }
   return { before, after };
 }

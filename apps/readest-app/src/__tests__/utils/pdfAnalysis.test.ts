@@ -366,3 +366,34 @@ it('recognizes ASCII products without swallowing hex assignments or prose', () =
   expect(displayedMath('Base = 0xABCD')).toBe(false);
   expect(displayedMath('t(A/B)=0.123xRpxCext')).toBe(true);
 });
+it('rejoins a hanging list item without consuming another bullet or its heading', () => {
+  const doc = layer([
+    ['• The active power domains can be', 80, 100, 290],
+    ['independently configured.', 105, 113, 200],
+    ['• Preserve the next item.', 80, 126, 320],
+    ['Another heading', 80, 165, 200],
+  ]);
+  expect(pdfParagraphs(doc, empty)).toEqual([
+    '• The active power domains can be independently configured.',
+    '• Preserve the next item.',
+    'Another heading',
+  ]);
+});
+it('keeps cross-page compound hyphens and recognizes technical continuations', async () => {
+  const { pdfPromptText } = await import('@/services/translators/pdfBudget');
+  expect(pdfPromptText('power modes.', { before: 'This supports low-', after: '' }).text).toBe(
+    'low-power modes.',
+  );
+  const a = ['The signal is routed to the'],
+    b = ['GPIO controller.'];
+  expect((await pdfContinuation(a, 0, 0, async () => b)).after).toBe(b[0]);
+  expect((await pdfContinuation(b, 0, 1, async () => a)).before).toBe(a[0]);
+});
+it('checks complete signed quantities, identifier boundaries and repetitions', async () => {
+  const { reviewPdfAnswer } = await import('@/services/translators/pdfBudget');
+  const s = 'Use PB1 and I2C with −3.3 V, 40 µA, PB1.';
+  expect(reviewPdfAnswer(s, '使用 PB1 和 I2C，-3.3V、40μA，PB1。')).not.toContain('核对');
+  const bad = reviewPdfAnswer(s, '使用 PB12 和 I2C，13.3 V、40 mA，PB1。');
+  expect(bad).toContain('原文核对 −3.3 V · 40 µA · PB1');
+  expect(reviewPdfAnswer(s, bad)).toBe(bad);
+});

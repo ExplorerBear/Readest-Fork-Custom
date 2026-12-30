@@ -14,15 +14,23 @@ export function pdfBudget(tokens = DEFAULT_PDF_CONTEXT) {
 // Apply the same boundary rule from either side without changing stored originals.
 export function pdfPromptText(text: string, context?: { before: string; after: string }) {
   let { before = '', after = '' } = context ?? {};
-  const fragment = /\s([a-zA-Z]{2,40})[-\u00ad‐]$/;
+  const fragment = /\s([a-zA-Z]{2,40})([-\u00ad‐])$/;
+  const prefix = (m: RegExpExecArray) =>
+    m[1] +
+    (m[2] !== '\u00ad' &&
+    /^(?:low|high|multi|single|double|non|cross|on|off|real|short|long|open|power|full|half|pre|post|[A-Z]{2,})$/.test(
+      m[1]!,
+    )
+      ? m[2]!
+      : '');
   const head = fragment.exec(before);
   const tail = fragment.exec(text);
   if (head && /^[a-z]/.test(text)) {
-    text = head[1] + text;
+    text = prefix(head) + text;
     before = before.slice(0, head.index).trimEnd();
   }
   if (tail && /^[a-z]/.test(after)) {
-    after = tail[1] + after;
+    after = prefix(tail) + after;
     text = text.replace(fragment, '').trimEnd();
   }
   return { text, before, after };
@@ -48,7 +56,7 @@ export function splitPdfPrompt(
       bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
       if (bytes > limit) break;
       end += char.length;
-      if (/[.!?。！？]/u.test(char)) sentence = end;
+      if (/[!?。！？]/u.test(char) || (char === '.' && !/\d/.test(rest[end] ?? ''))) sentence = end;
       if (/\s/u.test(char)) space = end;
     }
     if (end < rest.length) {
@@ -65,25 +73,47 @@ export function splitPdfPrompt(
 // so a placeholder is never cut by the byte budget. Fall back to an unmodified
 // request if the expanded prompt cannot fit or the model loses a marker.
 const technical =
-  /\x60[^\x60\n]+\x60|(?<![\w.])[+−-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\s*(?:°[CF]|[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|%)(?!\w)|\b(?:0[xX][\da-fA-F]+|0[bB][01]+|[A-Z]{2,}\d[\w.-]*\w|[A-Za-z]\w*_[A-Za-z0-9_]+|[A-Z][A-Z\d_]{1,}(?:-[A-Z]\d+)?|[A-Z][a-z]+-[A-Z]\d+)\b(?:\[\d+(?::\d+)?\])?|\((?:[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|°[CF])\)|[α-ωΑ-Ω]/gu;
+  /\x60[^\x60\n]+\x60|(?<![\w.])[±+−-]?\d+(?:\.\d+)?(?:[eE][+−-]?\d+)?(?:\s*(?:°\s*[CF]|[pnumkMGTµμ]?(?:Hz|Ω|[VAFWsH]|[Bb](?:it|yte)?s?|bps|SPS|dB|rad)|%)(?!\w)|(?=\s*(?:to\b|至|[-–…~])\s*[±+−-]?\d)|(?<=\d\.\d{1,8})(?![\w.]))|\b(?:0[xX][\da-fA-F]+|0[bB][01]+|[A-Z]\d+[A-Z]\w*|[A-Z]{2,}\d[\w.-]*\w|[A-Z]{2,}[xy]\d*|[A-Za-z]\w*_[A-Za-z0-9_]+|[A-Z][A-Z\d_]{1,}(?:-[A-Z]\d+)?|[A-Z][a-z]+-[A-Z]\d+)\b(?:\[\d+(?::\d+)?\])?|\((?:[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|°[CF])\)|[α-ωΑ-Ω]/gu;
+const ordinary =
+  /^(?:THE|AND|OR|OF|IN|TO|ON|AT|IT|IS|AS|BY|IF|FOR|FROM|NOT|WITH|THIS|THAT|AN|NO|CHAPTER)$/;
+const canonical = (s: string) => s.replace(/\s/g, '').replaceAll('−', '-').replaceAll('μ', 'µ');
+function missingTerms(literals: string[], answer: string) {
+  const found = new Map<string, number>();
+  for (const [value] of answer.matchAll(technical)) {
+    const k = canonical(value);
+    found.set(k, 1 + (found.get(k) ?? 0));
+  }
+  const missing = new Set<string>();
+  for (const value of literals) {
+    const k = canonical(value),
+      count = found.get(k) ?? 0;
+    if (count) found.set(k, count - 1);
+    else missing.add(value);
+  }
+  return [...missing];
+}
+// Recheck historical translations at display time, without mutating the cache.
+export function reviewPdfAnswer(source: string, answer: string) {
+  if (!answer || source === answer || /〔原文(?:核对)? /.test(answer)) return answer;
+  const literals = Array.from(source.matchAll(technical), (m) => m[0]).filter(
+    (t) => !ordinary.test(t),
+  );
+  if (!literals.length) return answer;
+  const missing = missingTerms(literals, answer);
+  return missing.length ? answer + ' 〔原文核对 ' + missing.join(' · ') + '〕' : answer;
+}
 export function protectPdfTerms(text: string, room: number) {
   if (/QZ\d+Q/.test(text) || /^[A-Z\s.,!?]+$/.test(text)) return;
   const literals: string[] = [];
   const masked = text.replace(technical, (value) => {
-    if (
-      /^(?:THE|AND|OR|OF|IN|TO|ON|AT|IT|IS|AS|BY|IF|FOR|FROM|NOT|WITH|THIS|THAT|AN|NO|CHAPTER)$/.test(
-        value,
-      )
-    )
-      return value;
+    if (ordinary.test(value)) return value;
     return 'QZ' + (literals.push(value) - 1) + 'Q';
   });
   if (!literals.length || new TextEncoder().encode(masked).length > room) return;
   return {
     masked,
     missing(answer: string) {
-      const compact = answer.replace(/\s/g, '');
-      return [...new Set(literals.filter((value) => !compact.includes(value.replace(/\s/g, ''))))];
+      return missingTerms(literals, answer);
     },
     restore(answer: string) {
       const seen = new Set<number>();

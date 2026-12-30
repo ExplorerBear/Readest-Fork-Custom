@@ -1,3 +1,4 @@
+import { reviewPdfAnswer } from '@/services/translators/pdfBudget';
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -148,7 +149,7 @@ export function useTranslator({
           ? input[0]
           : undefined;
       const cacheText = (text: string) =>
-        first && text === first ? '[continuation-v3] ' + text : text;
+        first && text === first ? '[continuation-v4] ' + text : text;
       const keyOf = (text: string) =>
         getCacheKey(cacheText(text), sourceLanguage, targetLanguage, cacheProvider);
 
@@ -179,12 +180,12 @@ export function useTranslator({
         if (!first && cached && pdf.onMatchedPage && values.some((v) => !v)) {
           const match = matchPdfPage(input, cached);
           pdf.signal.throwIfAborted();
-          if (match) {
+          if (match && match.originals.length <= input.length) {
             pdf.onMatchedPage(match.originals);
-            return match.values;
+            return match.values.map((v, i) => reviewPdfAnswer(match.originals[i]!, v));
           }
         }
-        return values;
+        return values.map((v, i) => reviewPdfAnswer(textsToTranslate[i]!, v));
       }
 
       const cacheTranslation = async (text: string, translation: string) => {
@@ -239,6 +240,7 @@ export function useTranslator({
           ),
         );
 
+        if (pdf) return results.map((v, i) => reviewPdfAnswer(textsToTranslate[i]!, v));
         return enablePolishing ? polish(results, targetLanguage) : results;
       }
 
@@ -309,6 +311,7 @@ export function useTranslator({
         );
 
         setLoading(false);
+        if (pdf) return results.map((v, i) => reviewPdfAnswer(textsToTranslate[i]!, v));
         return enablePolishing ? polish(results, targetLanguage) : results;
       } catch (err) {
         if (!pdf && err instanceof Error && err.message.includes(ErrorCodes.DAILY_QUOTA_EXCEEDED)) {

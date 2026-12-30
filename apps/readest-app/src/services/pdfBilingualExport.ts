@@ -72,7 +72,12 @@ function navigation(chapters: Chapter[], epub: boolean) {
 
 // Only consume the cache snapshot already displayed by the reader. No provider
 // is passed to the serializer, and incomplete snapshots cannot be exported.
-export function exportBilingualBook(book: BilingualBook, format: BilingualFormat): ArrayBuffer {
+type Pictures = Array<Pick<import('@/utils/pdfPictures').Picture, 'region' | 'url'>>;
+type Part = { index: number } | { path: string; bytes: Uint8Array; store?: boolean };
+function* bookParts(
+  book: BilingualBook,
+  format: BilingualFormat,
+): Generator<Part, void, Pictures | undefined> {
   const { count, pages, results, labels, chapters, title, author } = book;
   const epub = format === 'epub';
   if (!count || chapters.some((c) => !Number.isInteger(c.index) || c.index < 0 || c.index >= count))
@@ -81,12 +86,27 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
   const pageLinks: string[] = [];
   const manifest: string[] = [];
   const spine: string[] = [];
-  const sections: string[] = [];
-  const files: Zippable = {
-    mimetype: [strToU8('application/epub+zip'), { level: 0 }],
-    'META-INF/container.xml': strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+  for (let n = 1; n <= count; n++) {
+    const label = labels.get(n - 1) || String(n);
+    const frag = 'p' + n,
+      filename = frag + '.xhtml';
+    pageLinks.push(`<li><a href="${epub ? filename : ''}#${frag}">${xml(label)}</a></li>`);
+  }
+  const pageList = `<ol>${pageLinks.join('')}</ol>`;
+  if (!epub) {
+    const opening = `<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="author" content="${xml(author || '')}"><title>${xml(title)}</title><style>${style}summary{cursor:pointer}details ol{columns:4}nav{margin-bottom:2em}</style></head>
+<body><header><h1>${xml(title)}</h1>${author ? `<p>${xml(author)}</p>` : ''}</header>
+<nav aria-label="目录">${chapters.length ? '<h2>目录</h2>' + toc : ''}<details><summary>原书页码</summary>${pageList}</details></nav>
+<main id="readest-bilingual-v1">`;
+    yield { path: '', bytes: strToU8(opening) };
+  } else {
+    yield { path: 'mimetype', bytes: strToU8('application/epub+zip'), store: true };
+    yield {
+      path: 'META-INF/container.xml',
+      bytes: strToU8(`<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`),
-  };
+    };
+  }
   for (let index = 0; index < count; index++) {
     const n = index + 1;
     const source = pages.get(index);
@@ -97,7 +117,6 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
     const folio = `PDF · 第 ${n} 页` + (label === String(n) ? '' : ` · 原书 ${label}`);
     const frag = `p${n}`;
     const filename = `${frag}.xhtml`;
-    pageLinks.push(`<li><a href="${epub ? filename : ''}#${frag}">${xml(label)}</a></li>`);
     const headings = chapters
       .map((c, i) => {
         if (c.index !== index) return '';
@@ -105,7 +124,7 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
         return `<h${h} id="ch${i + 1}">${xml(c.label)}</h${h}>`;
       })
       .join('');
-    const pictures = book.pictures?.get(index) ?? [];
+    const pictures = (yield { index }) ?? book.pictures?.get(index) ?? [];
     const parts: string[] = [];
     for (let i = 0; i <= source.length; ) {
       let end = i;
@@ -115,7 +134,9 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
         const src = epub ? id + '.png' : url;
         if (epub) {
           const binary = atob(url.slice(url.indexOf(',') + 1));
-          files['EPUB/' + src] = [Uint8Array.from(binary, (c) => c.charCodeAt(0)), { level: 0 }];
+          const bytes = new Uint8Array(binary.length);
+          for (let k = 0; k < binary.length; k++) bytes[k] = binary.charCodeAt(k);
+          yield { path: 'EPUB/' + src, bytes, store: true };
           manifest.push('<item id="' + id + '" href="' + src + '" media-type="image/png"/>');
         }
         parts.push('<img src="' + xml(src) + '" alt="PDF 原图 ' + n + '"/>');
@@ -146,27 +167,28 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
     const pairs = parts.join('\n');
     const content = `${headings}<p id="${frag}" class="pdf-folio" title="${xml(label)}" role="doc-pagebreak"${epub ? ' epub:type="pagebreak"' : ''}>${xml(folio)}</p>\n${pairs}`;
     if (epub) {
-      files[`EPUB/${filename}`] = strToU8(xhtml(folio, content));
+      yield { path: 'EPUB/' + filename, bytes: strToU8(xhtml(folio, content)) };
       manifest.push(`<item id="${frag}" href="${filename}" media-type="application/xhtml+xml"/>`);
       spine.push(`<itemref idref="${frag}"/>`);
-    } else sections.push(content);
+    } else yield { path: '', bytes: strToU8(content + '\n') };
   }
-  const pageList = `<ol>${pageLinks.join('')}</ol>`;
   if (!epub) {
-    const html = `<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="author" content="${xml(author || '')}"><title>${xml(title)}</title><style>${style}summary{cursor:pointer}details ol{columns:4}nav{margin-bottom:2em}</style></head>
-<body><header><h1>${xml(title)}</h1>${author ? `<p>${xml(author)}</p>` : ''}</header>
-<nav aria-label="目录">${chapters.length ? '<h2>目录</h2>' + toc : ''}<details><summary>原书页码</summary>${pageList}</details></nav>
-<main id="readest-bilingual-v1">${sections.join('\n')}</main></body></html>`;
-    return new TextEncoder().encode(html).buffer;
+    yield { path: '', bytes: strToU8('</main></body></html>') };
+    return;
   }
-  files['EPUB/book.css'] = strToU8(style);
-  files['EPUB/nav.xhtml'] = strToU8(
-    xhtml(
-      '目录',
-      `<nav epub:type="toc"><h1>目录</h1>${chapters.length ? toc : pageList}</nav><nav epub:type="page-list"><h2>原书页码</h2>${pageList}</nav>`,
+  yield { path: 'EPUB/book.css', bytes: strToU8(style) };
+  yield {
+    path: 'EPUB/nav.xhtml',
+    bytes: strToU8(
+      xhtml(
+        '目录',
+        `<nav epub:type="toc"><h1>目录</h1>${chapters.length ? toc : pageList}</nav><nav epub:type="page-list"><h2>原书页码</h2>${pageList}</nav>`,
+      ),
     ),
-  );
-  files['EPUB/book.opf'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+  };
+  yield {
+    path: 'EPUB/book.opf',
+    bytes: strToU8(`<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:${crypto.randomUUID()}</dc:identifier>
 <dc:title>${xml(title)}</dc:title>${author ? `<dc:creator>${xml(author)}</dc:creator>` : ''}
@@ -174,6 +196,98 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
 <meta property="dcterms:modified">${new Date().toISOString().slice(0, 19)}Z</meta></metadata>
 <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
 <item id="style" href="book.css" media-type="text/css"/>${manifest.join('')}</manifest>
-<spine>${spine.join('')}</spine></package>`);
-  return zipSync(files).slice().buffer;
+<spine>${spine.join('')}</spine></package>`),
+  };
+}
+// Synchronous adapter for callers with pre-rendered pages.
+export function exportBilingualBook(book: BilingualBook, format: BilingualFormat): ArrayBuffer {
+  const files: Zippable = {};
+  const html: Uint8Array[] = [];
+  for (const part of bookParts(book, format)) {
+    if ('index' in part) continue;
+    if (!part.path) html.push(part.bytes);
+    else files[part.path] = part.store ? [part.bytes, { level: 0 }] : part.bytes;
+  }
+  if (format === 'epub') return zipSync(files).slice().buffer;
+  const data = new Uint8Array(html.reduce((n, v) => n + v.length, 0));
+  let pos = 0;
+  for (const bytes of html) {
+    data.set(bytes, pos);
+    pos += bytes.length;
+  }
+  return data.buffer;
+}
+
+// Encode one page at a time and release its base64 strings before the next render.
+export async function renderBilingualBook(
+  book: BilingualBook,
+  format: BilingualFormat,
+  render: (index: number, lines: string[]) => Promise<Pictures>,
+  progress?: (n: number) => void,
+) {
+  const html: BlobPart[] = [];
+  const lib = format === 'epub' ? await import('@zip.js/zip.js') : undefined;
+  const zip = lib
+    ? new lib.ZipWriter(new lib.BlobWriter('application/epub+zip'), {
+        level: 0,
+        extendedTimestamp: false,
+        dataDescriptor: false,
+        useWebWorkers: false,
+      })
+    : undefined;
+  const parts = bookParts(book, format);
+  let step = parts.next();
+  while (!step.done) {
+    const part = step.value;
+    if ('index' in part) {
+      progress?.(part.index + 1);
+      step = parts.next(await render(part.index, book.pages.get(part.index)!));
+    } else {
+      if (zip && lib) await zip.add(part.path, new lib.Uint8ArrayReader(part.bytes));
+      else html.push(new Blob([part.bytes as Uint8Array<ArrayBuffer>]));
+      step = parts.next();
+    }
+  }
+  return zip ? await zip.close() : new Blob(html, { type: 'text/html' });
+}
+
+// The Android webview serializes binary arguments as JSON numbers. Pass
+// small slices through a single SAF handle, including on partial writes.
+export async function writePdfBlob(
+  blob: Blob,
+  write: (data: Uint8Array) => Promise<number>,
+  progress?: (pct: number) => void,
+) {
+  for (let pos = 0; pos < blob.size; ) {
+    const bytes = new Uint8Array(await blob.slice(pos, pos + 256 * 1024).arrayBuffer());
+    for (let offset = 0; offset < bytes.length; ) {
+      const n = await write(bytes.subarray(offset));
+      if (!Number.isInteger(n) || n <= 0 || n > bytes.length - offset)
+        throw Error('Invalid export write length');
+      offset += n;
+      pos += n;
+    }
+    progress?.(Math.floor((100 * pos) / blob.size));
+  }
+}
+export async function saveAndroidPdfExport(
+  name: string,
+  blob: Blob,
+  format: BilingualFormat,
+  progress: (pct: number) => void,
+) {
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const { open } = await import('@tauri-apps/plugin-fs');
+  const path = await save({
+    defaultPath: name,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  if (!path) return false;
+  const file = await open(path, { write: true, create: true, truncate: true, read: false });
+  try {
+    await writePdfBlob(blob, (bytes) => file.write(bytes), progress);
+    return true;
+  } finally {
+    await file.close();
+  }
 }

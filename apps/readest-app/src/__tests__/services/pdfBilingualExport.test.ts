@@ -117,3 +117,34 @@ it('inserts a chart once in both formats without emitting its labels as paragrap
     'href="p1-img0.png" media-type="image/png"',
   );
 });
+it('encodes pages in order and produces a valid stored EPUB header and HTML body', async () => {
+  const { renderBilingualBook } = await import('@/services/pdfBilingualExport');
+  for (const format of ['epub', 'html'] as const) {
+    const order: number[] = [];
+    const blob = await renderBilingualBook(sample, format, async (i) => {
+      order.push(i);
+      return [];
+    });
+    expect(order).toEqual([0, 1, 2]);
+    const data = new Uint8Array(await blob.arrayBuffer());
+    if (format === 'epub') {
+      expect(strFromU8(data.slice(30, 58))).toBe('mimetypeapplication/epub+zip');
+      const files = unzipSync(data);
+      expect(strFromU8(files['EPUB/p1.xhtml']!)).toContain('爱丽丝');
+      expect(files['EPUB/p3.xhtml']).toBeDefined();
+    } else expect(strFromU8(data)).toContain('爱丽丝');
+  }
+});
+it('handles partial Android writes in bounded chunks and fails on stalled writes', async () => {
+  const { writePdfBlob } = await import('@/services/pdfBilingualExport');
+  const input = new Blob([new Uint8Array(640001)]);
+  let total = 0;
+  await writePdfBlob(input, async (data) => {
+    expect(data.length).toBeLessThanOrEqual(256 * 1024);
+    const n = Math.min(10333, data.length);
+    total += n;
+    return n;
+  });
+  expect(total).toBe(input.size);
+  await expect(writePdfBlob(input, async () => 0)).rejects.toThrow();
+});

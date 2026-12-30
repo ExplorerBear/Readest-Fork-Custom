@@ -356,13 +356,54 @@ export const getPdfCaretPosition = (
 // A page read in another order than its file's: its printed lines are the rows.
 type SeparateRow = (spans: Element[]) => boolean;
 function pageBreaks(rows: TextLayerRow[], separate?: SeparateRow) {
-  const breaks = classifyPdfLineBreaks(rows.map(measureRow));
-  if (separate)
-    rows.forEach(({ spans }, i) => {
-      if (!separate(spans)) return;
-      if (i > 0) breaks[i - 1] = 'paragraph';
-      breaks[i] = 'paragraph';
-    });
+  const lines = rows.map(measureRow);
+  const breaks = classifyPdfLineBreaks(lines);
+  if (separate) {
+    // Only the translation pass can reconsider a short line. Preserve selection
+    // boundaries in the source PDF, including code, captions and figure labels.
+    const isolated = rows.map(({ spans }) => separate(spans));
+    for (let i = 0; i < breaks.length; i++) {
+      const a = lines[i]!,
+        b = lines[i + 1]!;
+      const text = a.text.trim(),
+        next = b.text.trim();
+      if (isolated[i] || isolated[i + 1] || /^(?:[•▪◦‣]|–\s|\d+[.)]\s)/u.test(next)) {
+        breaks[i] = 'paragraph';
+        continue;
+      }
+      const em = Math.max(a.em, b.em);
+      const pitch = (b.top - a.top) / em;
+      if (
+        !em ||
+        pitch < 0.65 ||
+        pitch > 1.48 ||
+        Math.abs(a.em - b.em) > em * 0.13 ||
+        Math.abs(a.left - b.left) > em * 3
+      )
+        continue;
+      if (
+        breaks[i] === 'dehyphenate' &&
+        /\b(?:low|high|multi|single|double|non|cross|on|off|real|short|long|open|power|full|half|pre|post|[A-Z]{2,})[-‐]$/.test(
+          text,
+        )
+      )
+        breaks[i] = 'join';
+      if (
+        breaks[i] !== 'paragraph' ||
+        text.length < 24 ||
+        !/[a-z]/.test(text) ||
+        /[.!?:;。]$/.test(text) ||
+        /^(?:fig(?:ure)?\.?|listing|table|chapter|section)\s*\d/i.test(text)
+      )
+        continue;
+      if (
+        /^[a-z]/.test(next) ||
+        (/^(?:[A-Z]{2,}\w*|\d+\s*(?:MHz|GHz|kHz|mV|V))\b/.test(next) &&
+          /(?:[,(/]|\b(?:and|or|of|for|the|to|with|at|via|in|up))$/i.test(text))
+      )
+        breaks[i] = joinKind(a.text, b.text);
+    }
+  }
   return breaks;
 }
 
