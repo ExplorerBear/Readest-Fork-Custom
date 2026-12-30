@@ -189,3 +189,13 @@ it('excludes footer logos and the number below the revision from diagram crops',
   expect(areas[0]!.bottom).toBeLessThan(0.895);
   expect(areas[0]!.bottom).toBeGreaterThanOrEqual(708 / 800);
 });
+it('translates a short unfinished clause once on the page that completes it', () => {
+  const left = 'A supply remains active at 2 mJ. This allows external',
+    right = 'components to discharge.';
+  const first = pdfPromptText(left, { before: '', after: right });
+  const next = pdfPromptText(right, { before: left, after: '' });
+  expect(first.text).toBe('A supply remains active at 2 mJ.');
+  expect(next.text).toBe('This allows external components to discharge.');
+  expect(first.text + ' ' + next.text).toBe(left + ' ' + right);
+  expect(pdfPromptText(left, { before: '', after: '' }).text).toBe(left);
+});

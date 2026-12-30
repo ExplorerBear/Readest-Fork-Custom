@@ -10,10 +10,28 @@ export function pdfBudget(tokens = DEFAULT_PDF_CONTEXT) {
   return { output, inputBytes: tokens - output - 256 };
 }
 
+// Move only a short unfinished clause following a complete sentence.
+// The source stays anchored to its physical page. Each side can make the
+// same decision even when the second page is translated first.
+export const trailingClause = /[.!?]\s+([A-Z][a-z]+(?:\s+[a-z]{1,18}){1,4})$/;
+export function shortPdfTail(text: string) {
+  const match = trailingClause.exec(text);
+  return match && match[1]!.length <= 48 ? match[1] : undefined;
+}
 // Translate a hyphenated word once, on the page where it finishes.
 // Apply the same boundary rule from either side without changing stored originals.
 export function pdfPromptText(text: string, context?: { before: string; after: string }) {
   let { before = '', after = '' } = context ?? {};
+  const incoming = shortPdfTail(before);
+  const outgoing = shortPdfTail(text);
+  if (incoming && /^[a-z]/.test(text)) {
+    text = incoming + ' ' + text;
+    before = '';
+  }
+  if (outgoing && /^[a-z]/.test(after)) {
+    text = text.slice(0, -outgoing.length).trimEnd();
+    after = '';
+  }
   const fragment = /\s([a-zA-Z]{2,40})([-\u00ad‐])$/;
   const prefix = (m: RegExpExecArray) =>
     m[1] +
@@ -73,7 +91,7 @@ export function splitPdfPrompt(
 // so a placeholder is never cut by the byte budget. Fall back to an unmodified
 // request if the expanded prompt cannot fit or the model loses a marker.
 const technical =
-  /\x60[^\x60\n]+\x60|(?<![\w.])[±+−-]?\d+(?:\.\d+)?(?:[eE][+−-]?\d+)?(?:\s*(?:°\s*[CF]|[pnumkMGTµμ]?(?:Hz|Ω|[VAFWsH]|[Bb](?:it|yte)?s?|bps|SPS|dB|rad)|%)(?!\w)|(?=\s*(?:to\b|至|[-–…~])\s*[±+−-]?\d)|(?<=\d\.\d{1,8})(?![\w.]))|\b(?:0[xX][\da-fA-F]+|0[bB][01]+|[A-Z]\d+[A-Z]\w*|[A-Z]{2,}\d[\w.-]*\w|[A-Z]{2,}[xy]\d*|[A-Za-z]\w*_[A-Za-z0-9_]+|[A-Z][A-Z\d_]{1,}(?:-[A-Z]\d+)?|[A-Z][a-z]+-[A-Z]\d+)\b(?:\[\d+(?::\d+)?\])?|\((?:[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|°[CF])\)|[α-ωΑ-Ω]/gu;
+  /\x60[^\x60\n]+\x60|(?<![\w.])[±+−-]?\d+(?:\.\d+)?(?:[eE][+−-]?\d+)?(?:\s*(?:°\s*[CF]|[pnumkMGTµμ]?(?:Hz|Ω|[VAFWsHJ]|[Bb](?:it|yte)?s?|bps|SPS|dBm?|rad|DMIPS|LSBs?)|%)(?!\w)|(?=\s*(?:to\b|至|[-–…~])\s*[±+−-]?\d)|(?<=\d\.\d{1,8})(?![\w.]))|\b(?:0[xX][\da-fA-F]+|0[bB][01]+|[A-Z]\d+[A-Z]\w*|[A-Z]{2,}\d[\w.-]*\w|[A-Z]{2,}[xy]\d*|[A-Za-z]\w*_[A-Za-z0-9_]+|[A-Z][A-Z\d_]{1,}(?:-[A-Z]\d+)?|[A-Z][a-z]+-[A-Z]\d+)\b(?:\[\d+(?::\d+)?\])?|\((?:[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|°[CF])\)|[α-ωΑ-Ω]/gu;
 const ordinary =
   /^(?:THE|AND|OR|OF|IN|TO|ON|AT|IT|IS|AS|BY|IF|FOR|FROM|NOT|WITH|THIS|THAT|AN|NO|CHAPTER)$/;
 const canonical = (s: string) => s.replace(/\s/g, '').replaceAll('−', '-').replaceAll('μ', 'µ');

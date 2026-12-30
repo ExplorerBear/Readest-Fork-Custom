@@ -1,4 +1,4 @@
-import { reviewPdfAnswer } from '@/services/translators/pdfBudget';
+import { reviewPdfAnswer, shortPdfTail } from '@/services/translators/pdfBudget';
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -149,7 +149,11 @@ export function useTranslator({
           ? input[0]
           : undefined;
       const cacheText = (text: string) =>
-        first && text === first ? '[continuation-v4] ' + text : text;
+        first && text === first
+          ? '[continuation-v5] ' + text
+          : pdf && shortPdfTail(text)
+            ? '[clause-v1] ' + text
+            : text;
       const keyOf = (text: string) =>
         getCacheKey(cacheText(text), sourceLanguage, targetLanguage, cacheProvider);
 
