@@ -1,5 +1,6 @@
 import type { BookDoc, TOCItem } from '@/libs/document';
 import type { PdfPageSource } from '../hooks/usePdfTranslation';
+import { analyzePdfPage, recoverPdfLayout } from '@/utils/pdfAnalysis';
 import { pdfParagraphs } from '@/utils/pdfBlocks';
 
 export function pdfChapters(
@@ -95,7 +96,10 @@ export async function extractPdfPages(
           : pending.values().next().value!;
       pending.delete(index);
       try {
-        let text = source.readPage(index);
+        const layout = await (source.prepare?.(index) ?? analyzePdfPage(book, index));
+        if (signal.aborted) break;
+        const rotated = layout && layout.width > layout.height;
+        let text = rotated ? null : source.readPage(index);
         if (!text) {
           const doc = await book.sections[index]!.createDocument();
           if (signal.aborted) break;
@@ -107,7 +111,23 @@ export async function extractPdfPages(
               layer.style.width = viewport.width + 'px';
               layer.style.height = viewport.height + 'px';
             }
-            text = pdfParagraphs(layer);
+            // TextLayer positions spans in the unrotated page and delegates
+            // the final quarter-turn to the viewer stylesheet.
+            const rotation = Number(layer.getAttribute('data-main-rotation'));
+            if (rotation && layer instanceof HTMLElement && layout) {
+              const swap = rotation % 180 !== 0;
+              layer.style.width = (swap ? layout.height : layout.width) + 'px';
+              layer.style.height = (swap ? layout.width : layout.height) + 'px';
+              layer.style.transform = 'rotate(' + rotation + 'deg)';
+            }
+            const analysis =
+              layout ??
+              (book.getPageThumbnail
+                ? await recoverPdfLayout(layer, async () =>
+                    book.getPageThumbnail?.(index, 1000),
+                  ).catch(() => undefined)
+                : undefined);
+            text = pdfParagraphs(layer, analysis);
           } finally {
             layer.remove();
           }

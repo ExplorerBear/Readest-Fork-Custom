@@ -6,8 +6,12 @@ import type { BilingualBook, BilingualFormat } from '@/services/pdfBilingualExpo
 
 export default function PdfExportButtons({
   bookKey,
+  thumbnail,
   ...snapshot
-}: Omit<BilingualBook, 'title' | 'author'> & { bookKey: string }) {
+}: Omit<BilingualBook, 'title' | 'author'> & {
+  bookKey: string;
+  thumbnail?: (index: number) => Promise<Blob | null>;
+}) {
   const { appService } = useEnv();
   const book = useBookDataStore((s) => s.getBookData(bookKey)?.book);
   const [saving, setSaving] = useState<BilingualFormat>();
@@ -21,7 +25,14 @@ export default function PdfExportButtons({
         '@/services/pdfBilingualExport'
       );
       const { title, author } = bilingualMetadata(snapshot.pages.get(0), book?.title, book?.author);
-      const data = exportBilingualBook({ ...snapshot, title, author }, format);
+      const { renderPdfRegions } = await import('@/utils/pdfPictures');
+      const pictures: NonNullable<BilingualBook['pictures']> = new Map();
+      if (thumbnail)
+        for (const [index, lines] of snapshot.pages) {
+          const found = await renderPdfRegions(lines, () => thumbnail(index));
+          if (found.length) pictures.set(index, found);
+        }
+      const data = exportBilingualBook({ ...snapshot, title, author, pictures }, format);
       const filename = makeSafeFilename(title) + '.' + format;
       const ok = await appService.saveFile(filename, data, {
         mimeType: format === 'epub' ? 'application/epub+zip' : 'text/html',

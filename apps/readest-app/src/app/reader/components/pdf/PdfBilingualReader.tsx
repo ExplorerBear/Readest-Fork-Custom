@@ -265,6 +265,7 @@ export default function PdfBilingualReader({
           )}
           {complete && total > 0 && (
             <PdfExportButtons
+              thumbnail={source.thumbnail}
               bookKey={bookKey}
               count={count}
               chapters={chapters}

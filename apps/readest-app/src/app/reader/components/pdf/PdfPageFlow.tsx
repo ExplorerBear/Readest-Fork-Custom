@@ -1,55 +1,42 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { keepPdfOriginal, pdfRegions, type PdfRegion } from '@/utils/pdfBlocks';
+import { keepPdfOriginal, pdfRegions } from '@/utils/pdfBlocks';
 import type { PdfPageSource } from '../../hooks/usePdfTranslation';
 
-function crop(bitmap: ImageBitmap, region: PdfRegion) {
-  const y = Math.max(0, Math.floor(region.top * bitmap.height));
-  const width = bitmap.width,
-    height = Math.min(bitmap.height, Math.ceil(region.bottom * bitmap.height)) - y;
-  if (height < 2) return;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.drawImage(bitmap, 0, -y);
-  const data = ctx.getImageData(0, 0, width, height).data;
-  let left = width,
-    right = 0,
-    top = height,
-    bottom = 0,
-    ink = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i]! > 222 && data[i + 1]! > 222 && data[i + 2]! > 222) continue;
-    const x = (i / 4) % width,
-      row = Math.floor(i / 4 / width);
-    left = Math.min(left, x);
-    right = Math.max(right, x);
-    top = Math.min(top, row);
-    bottom = Math.max(bottom, row);
-    ink++;
-  }
-  // Ignore empty margins, rules and JPEG speckles between paragraphs.
-  if (ink < 40 || (region.start === region.end && (bottom - top < 12 || right - left < 10))) return;
-  const out = document.createElement('canvas');
-  out.width = right - left + 13;
-  out.height = bottom - top + 13;
-  const dest = out.getContext('2d');
-  if (!dest) return;
-  dest.fillStyle = '#fff';
-  dest.fillRect(0, 0, out.width, out.height);
-  dest.drawImage(canvas, 6 - left, 6 - top);
-  return {
-    url: out.toDataURL('image/png'),
-    // A narrow translation pane should not shrink 12pt code to a few pixels.
-    // Scale the 1600px preview independently of the PDF zoom, capped by the pane.
-    width: `min(100%, max(${(out.width / width) * 100}%, ${out.width * (region.start === region.end ? 0.48 : 0.68)}px))`,
-    aspectRatio: out.width / out.height,
-    region,
-  };
-}
+import { renderPdfRegions, type Picture } from '@/utils/pdfPictures';
 
-type Picture = NonNullable<ReturnType<typeof crop>>;
+function ZoomImage({ url, alt }: { url: string; alt: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type='button'
+        className='block w-full cursor-zoom-in'
+        aria-label='放大查看 PDF 原图'
+        onClick={() => {
+          setOpen(true);
+          dialog.current?.showModal();
+        }}
+      >
+        <img className='block w-full' src={url} alt={alt} />
+      </button>
+      <dialog
+        onClose={() => setOpen(false)}
+        ref={dialog}
+        className='m-auto max-h-[95dvh] max-w-[96vw] overflow-auto bg-white p-2 text-black backdrop:bg-black/60'
+      >
+        <button
+          type='button'
+          className='sticky left-0 top-0 rounded border bg-white px-3 py-2'
+          onClick={() => dialog.current?.close()}
+        >
+          关闭
+        </button>
+        {open && <img className='max-w-none' src={url} alt={alt} />}
+      </dialog>
+    </>
+  );
+}
 export default function PdfPageFlow({
   lines,
   index,
@@ -64,6 +51,7 @@ export default function PdfPageFlow({
   const root = useRef<HTMLDivElement>(null);
   const [pictures, setPictures] = useState<Picture[]>([]);
   useEffect(() => {
+    setPictures([]);
     const areas = pdfRegions(lines);
     if (
       !areas.length ||
@@ -72,27 +60,20 @@ export default function PdfPageFlow({
       typeof IntersectionObserver === 'undefined'
     )
       return;
-    setPictures([]);
     let generation = 0;
-    let empty = false;
     const load = async (id: number) => {
-      const blob = await source.thumbnail!(index);
-      if (!blob || id !== generation) return;
-      const bitmap = await createImageBitmap(blob);
-      try {
-        if (id === generation) {
-          const found = areas.map((area) => crop(bitmap, area)).filter((x): x is Picture => !!x);
-          empty = !found.length;
-          setPictures(found);
-        }
-      } finally {
-        bitmap.close();
+      const found = await renderPdfRegions(
+        lines,
+        () => source.thumbnail!(index),
+        () => id === generation,
+      );
+      if (id === generation) {
+        setPictures(found);
       }
     };
     const observer = new IntersectionObserver(
       ([entry]) => {
         generation++;
-        if (empty) return;
         const id = generation;
         if (entry?.isIntersecting)
           void load(id).catch(() => {
@@ -121,9 +102,8 @@ export default function PdfPageFlow({
           style={{ width, aspectRatio }}
         >
           {url && (
-            <img
-              className='block w-full'
-              src={url}
+            <ZoomImage
+              url={url}
               alt={region.end === i ? 'PDF 原图' : lines.slice(i, region.end).join('\n')}
             />
           )}
@@ -145,7 +125,10 @@ export default function PdfPageFlow({
       )
         i++;
       flow.push(
-        <pre key={start} className='bg-base-200 my-3 overflow-x-auto px-3 py-2 text-sm'>
+        <pre
+          key={start}
+          className='bg-base-200 my-3 select-text whitespace-pre overflow-x-auto px-3 py-2 text-sm'
+        >
           {lines.slice(start, i + 1).join('\n')}
         </pre>,
       );

@@ -60,3 +60,42 @@ export function splitPdfPrompt(
   }
   return parts;
 }
+
+// Local, reversible placeholders for technical literals. Protect after splitting
+// so a placeholder is never cut by the byte budget. Fall back to an unmodified
+// request if the expanded prompt cannot fit or the model loses a marker.
+const technical =
+  /\x60[^\x60\n]+\x60|(?<![\w.])[+−-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\s*(?:°[CF]|[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|%)(?!\w)|\b(?:0[xX][\da-fA-F]+|0[bB][01]+|[A-Z]{2,}\d[\w.-]*\w|[A-Za-z]\w*_[A-Za-z0-9_]+|[A-Z][A-Z\d_]{1,}(?:-[A-Z]\d+)?|[A-Z][a-z]+-[A-Z]\d+)\b(?:\[\d+(?::\d+)?\])?|\((?:[pnumkMGµμ]?(?:Hz|Ω|[VAFWsH])|°[CF])\)|[α-ωΑ-Ω]/gu;
+export function protectPdfTerms(text: string, room: number) {
+  if (/QZ\d+Q/.test(text) || /^[A-Z\s.,!?]+$/.test(text)) return;
+  const literals: string[] = [];
+  const masked = text.replace(technical, (value) => {
+    if (
+      /^(?:THE|AND|OR|OF|IN|TO|ON|AT|IT|IS|AS|BY|IF|FOR|FROM|NOT|WITH|THIS|THAT|AN|NO|CHAPTER)$/.test(
+        value,
+      )
+    )
+      return value;
+    return 'QZ' + (literals.push(value) - 1) + 'Q';
+  });
+  if (!literals.length || new TextEncoder().encode(masked).length > room) return;
+  return {
+    masked,
+    missing(answer: string) {
+      const compact = answer.replace(/\s/g, '');
+      return [...new Set(literals.filter((value) => !compact.includes(value.replace(/\s/g, ''))))];
+    },
+    restore(answer: string) {
+      const seen = new Set<number>();
+      let valid = true;
+      const result = answer.replace(/QZ(\d+)Q/g, (_, id: string) => {
+        const i = Number(id);
+        if (seen.has(i) || !literals[i]) valid = false;
+        seen.add(i);
+        return literals[i] ?? '';
+      });
+      if (valid && seen.size === literals.length) return result;
+      return;
+    },
+  };
+}

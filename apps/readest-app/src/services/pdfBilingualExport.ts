@@ -11,6 +11,7 @@ export interface BilingualBook {
   labels: Map<number, string>;
   pages: Map<number, string[]>;
   results: Map<number, string[]>;
+  pictures?: Map<number, Array<Pick<import('@/utils/pdfPictures').Picture, 'region' | 'url'>>>;
 }
 
 // PDF metadata sometimes names the scanner or file creator. Prefer an
@@ -42,7 +43,7 @@ a{color:inherit;text-decoration:underline;text-underline-offset:.2em}
 .pdf-folio{border-top:1px solid currentColor;margin:2.4em 0 1em;padding-top:.6em;opacity:.75;break-after:avoid}
 .pdf-pair{break-inside:avoid;page-break-inside:avoid;margin:1.2em 0}
 .pdf-pair p{white-space:pre-wrap;text-indent:0;margin:.35em 0}
-.pdf-zh{border-left:.15em solid #729b93;padding-left:.8em;line-height:1.85}
+img{max-width:100%;height:auto;display:block;margin:1em auto}pre{overflow-x:auto;white-space:pre}\n.pdf-zh{border-left:.15em solid #729b93;padding-left:.8em;line-height:1.85}
 @media screen{html{color-scheme:light dark}}
 `;
 const xhtml = (title: string, body: string) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -104,13 +105,45 @@ export function exportBilingualBook(book: BilingualBook, format: BilingualFormat
         return `<h${h} id="ch${i + 1}">${xml(c.label)}</h${h}>`;
       })
       .join('');
-    const pairs = source
-      .map((text, i) =>
-        keepPdfOriginal(source, i)
-          ? `<pre style="white-space:pre-wrap">${xml(text)}</pre>`
-          : `<section class="pdf-pair"><p class="pdf-en" lang="en"${epub ? ' xml:lang="en"' : ''}>${xml(text)}</p><p class="pdf-zh" lang="zh-Hans">${xml(translated![i]!)}</p></section>`,
-      )
-      .join('\n');
+    const pictures = book.pictures?.get(index) ?? [];
+    const parts: string[] = [];
+    for (let i = 0; i <= source.length; ) {
+      let end = i;
+      for (const [j, { region, url }] of pictures.entries()) {
+        if (region.start !== i || !url.startsWith('data:image/png;base64,')) continue;
+        const id = frag + '-img' + j;
+        const src = epub ? id + '.png' : url;
+        if (epub) {
+          const binary = atob(url.slice(url.indexOf(',') + 1));
+          files['EPUB/' + src] = [Uint8Array.from(binary, (c) => c.charCodeAt(0)), { level: 0 }];
+          manifest.push('<item id="' + id + '" href="' + src + '" media-type="image/png"/>');
+        }
+        parts.push('<img src="' + xml(src) + '" alt="PDF 原图 ' + n + '"/>');
+        end = Math.max(end, region.end);
+      }
+      if (end > i) {
+        i = end;
+        continue;
+      }
+      if (i === source.length) break;
+      if (keepPdfOriginal(source, i)) {
+        const start = i++;
+        while (
+          i < source.length &&
+          keepPdfOriginal(source, i) &&
+          !pictures.some((p) => p.region.start === i)
+        )
+          i++;
+        parts.push('<pre>' + xml(source.slice(start, i).join('\n')) + '</pre>');
+      } else {
+        const text = source[i]!;
+        parts.push(
+          `<section class="pdf-pair"><p class="pdf-en" lang="en"${epub ? ' xml:lang="en"' : ''}>${xml(text)}</p><p class="pdf-zh" lang="zh-Hans">${xml(translated![i]!)}</p></section>`,
+        );
+        i++;
+      }
+    }
+    const pairs = parts.join('\n');
     const content = `${headings}<p id="${frag}" class="pdf-folio" title="${xml(label)}" role="doc-pagebreak"${epub ? ' epub:type="pagebreak"' : ''}>${xml(folio)}</p>\n${pairs}`;
     if (epub) {
       files[`EPUB/${filename}`] = strToU8(xhtml(folio, content));

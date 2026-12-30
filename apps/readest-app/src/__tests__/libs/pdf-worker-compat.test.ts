@@ -13,7 +13,7 @@ vi.mock('@pdfjs/pdf.min.mjs', () => {
   return {};
 });
 
-vi.mock('foliate-js/pdf.js', () => ({ makePDF: mocks.makePDF }));
+vi.mock('@/libs/foliatePdf.generated.js', () => ({ makePDF: mocks.makePDF }));
 
 const originalTransferToFixedLength = Object.getOwnPropertyDescriptor(
   ArrayBuffer.prototype,

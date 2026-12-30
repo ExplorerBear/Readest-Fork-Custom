@@ -1,6 +1,6 @@
 import type { LanguageModel } from 'ai';
 import { singleContentsEntry } from '@/app/reader/utils/pdfContentsRows';
-import { pdfBudget, splitPdfPrompt, pdfPromptText } from '../pdfBudget';
+import { pdfBudget, splitPdfPrompt, pdfPromptText, protectPdfTerms } from '../pdfBudget';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { getPromptTemplate } from '@/store/customTranslatorStore';
 import { md5Fingerprint } from '@/utils/md5';
@@ -328,12 +328,23 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
       const system = renderSystem(sourceLang, targetLang, context);
       if (context?.pdfTranslation) {
         // Keep PDF requests out of the shared EPUB batcher.
-        const instruction = `${system}\n\n${SINGLE_RULES}`;
+        const { inputBytes } = pdfBudget(config.pdfContextTokens);
+        const base = system + '\n\n' + SINGLE_RULES;
+        const precise =
+          base +
+          '\nKeep identifiers, inline code, addresses, signs, numeric values and units exactly as written.';
+        const instruction =
+          texts.some((t) =>
+            /\b0[xb][0-9a-fA-F]+|\b[A-Z][A-Z\d_]{2,}|\d\s*(?:°|[μµmkMG]?[VAFWsΩ]|Hz)\b|\x60[^\x60]+\x60/.test(
+              t,
+            ),
+          ) && new TextEncoder().encode(precise).length <= inputBytes - 240
+            ? precise
+            : base;
         const nearby =
           texts.length === 1 && context.pdfContext
             ? pdfPromptText(texts[0]!, context.pdfContext)
             : undefined;
-        const { inputBytes } = pdfBudget(config.pdfContextTokens);
         const withContext = (first: boolean, last: boolean) => {
           const previous = first && context.pdfContext?.previousTranslation;
           const before =
@@ -371,7 +382,14 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
           for (const [i, chunk] of chunks.entries()) {
             const prompt =
               full === instruction ? instruction : withContext(i === 0, i === chunks.length - 1);
-            let answer = await callModel(prompt, prefix + chunk, { signal });
+            const terms = protectPdfTerms(
+              chunk,
+              inputBytes - new TextEncoder().encode(prompt + prefix).length,
+            );
+            const masked = terms && (await callModel(prompt, prefix + terms.masked, { signal }));
+            let answer =
+              (masked && terms?.restore(masked)) ||
+              (await callModel(prompt, prefix + chunk, { signal }));
             // Never persist echoed continuation instructions as book text.
             const echo =
               /上文已有中文|译文从动词开始|上页译文末尾|请紧接上页|本页开头与之|只输出续文|不要翻译参考片段/;
@@ -380,7 +398,12 @@ export const createOpenAICompatibleTranslator = (config: CustomTranslator): Tran
               if (echo.test(answer)) throw new Error('Invalid PDF continuation');
             }
             if (!answer.trim()) throw new Error('Empty PDF translation');
-            parts.push(answer.trim());
+            // Some small models drop or paraphrase a marker on retry. Never
+            // infer a replacement value. Keep the exact source literal visible.
+            const missing = terms?.missing(answer);
+            parts.push(
+              answer.trim() + (missing?.length ? ' 〔原文 ' + missing.join(' · ') + '〕' : ''),
+            );
           }
           results.push(parts.join('') + (entry ? ' ... ' + entry.page : ''));
         }

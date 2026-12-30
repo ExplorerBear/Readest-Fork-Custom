@@ -64,7 +64,13 @@ it('keeps monospaced prose and headings but preserves multiline CMake arguments'
     false,
   ]);
 });
-import { pdfParagraphs, keepPdfOriginal, pdfContinuation, literalRow } from '@/utils/pdfBlocks';
+import {
+  pdfRegions,
+  pdfParagraphs,
+  keepPdfOriginal,
+  pdfContinuation,
+  literalRow,
+} from '@/utils/pdfBlocks';
 
 it('separates monospaced examples and spaced cells from explanations', () => {
   const layer = document.createElement('div');
@@ -100,4 +106,86 @@ it('uses both sides of a split word and ignores page numbers, code and completed
   read.mockClear();
   await pdfContinuation(['Completed.'], 0, 1, read);
   expect(read).not.toHaveBeenCalled();
+});
+
+it('restores out-of-order chart labels and merged table cells between translated captions', () => {
+  for (const zoom of [0.75, 2]) {
+    const layer = document.createElement('div');
+    layer.getBoundingClientRect = () => new DOMRect(0, 0, 600 * zoom, 800 * zoom);
+    function row(text: string, y: number, size: number, x = 200) {
+      const span = document.createElement('span');
+      span.textContent = text;
+      span.getBoundingClientRect = () => new DOMRect(x * zoom, y * zoom, 200 * zoom, size * zoom);
+      layer.append(span, document.createElement('br'));
+    }
+    row('Figure 17. Efficiency', 100, 10);
+    row('at 30 °C', 112, 10);
+    row('Table 19. Thresholds', 320, 10);
+    row('The supply must remain stable.', 50, 10);
+    row('126/254DS12931 Rev 5', 395, 8);
+    row('Rising edge', 360, 9);
+    row('its value without current.', 371, 9);
+    row('Symbol', 340, 9, 60);
+    row('100', 130, 6, 70);
+    row('VOS1', 220, 6);
+    row('0.001', 292, 6);
+    const lines = pdfParagraphs(layer);
+    expect(lines.filter((_, i) => !keepPdfOriginal(lines, i))).toEqual([
+      'The supply must remain stable.',
+      'Figure 17. Efficiency',
+      'at 30 °C',
+      'Table 19. Thresholds',
+      '126/254DS12931 Rev 5',
+    ]);
+    expect(
+      pdfRegions(lines)
+        .filter((r) => r.end > r.start)
+        .map((r) => lines.slice(r.start, r.end)),
+    ).toEqual([
+      ['100', 'VOS1', '0.001'],
+      ['Symbol', 'Rising edge', 'its value without current.'],
+    ]);
+  }
+});
+
+it('keeps parallel schematics together including rotated labels but excludes notes', () => {
+  const layer = document.createElement('div');
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+  function add(text: string, rect: DOMRect, vertical = false) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    if (vertical) span.style.setProperty('--rotate', '-90deg');
+    span.getBoundingClientRect = () => rect;
+    layer.append(span, document.createElement('br'));
+  }
+  add('Figure 11. Load', new DOMRect(60, 100, 120, 10));
+  add('Figure 12. Voltage', new DOMRect(400, 100, 140, 10));
+  add('1. Check the input voltage.', new DOMRect(60, 250, 180, 8));
+  add('MCU pin', new DOMRect(400, 180, 45, 8));
+  add('100 nF', new DOMRect(100, 140, 8, 35), true);
+  const lines = pdfParagraphs(layer);
+  expect(lines.filter((_, i) => keepPdfOriginal(lines, i))).toEqual(['100 nF', 'MCU pin']);
+  expect(pdfRegions(lines).filter((r) => r.end > r.start)).toMatchObject([{ start: 1, end: 3 }]);
+});
+
+it('excludes footer logos and the number below the revision from diagram crops', () => {
+  const layer = document.createElement('div');
+  layer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+  for (const [text, y, size] of [
+    ['Figure 19. Efficiency', 570, 10],
+    ['SVOS3', 680, 6],
+    ['0.001', 702, 6],
+    ['DS12931 Rev 5 127/254', 720, 9],
+    ['228', 742, 7],
+  ] as const) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    span.getBoundingClientRect = () => new DOMRect(200, y, 200, size);
+    layer.append(span, document.createElement('br'));
+  }
+  const lines = pdfParagraphs(layer);
+  const areas = pdfRegions(lines).filter((r) => r.end > r.start);
+  expect(areas).toHaveLength(1);
+  expect(areas[0]!.bottom).toBeLessThan(0.895);
+  expect(areas[0]!.bottom).toBeGreaterThanOrEqual(708 / 800);
 });

@@ -90,3 +90,30 @@ describe('bilingual PDF exports', () => {
     await book.destroy?.();
   });
 });
+
+it('inserts a chart once in both formats without emitting its labels as paragraphs', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo=';
+  const book: BilingualBook = {
+    ...sample,
+    count: 1,
+    chapters: [],
+    pages: new Map([[0, ['Caption', 'axis', 'legend', 'Notes.', 'set(X 1)', '  set(Y 2)']]]),
+    results: new Map([[0, ['图题', 'axis', 'legend', '说明', 'set(X 1)', '  set(Y 2)']]]),
+    pictures: new Map([[0, [{ url: image, region: { start: 1, end: 3, top: 0.2, bottom: 0.7 } }]]]),
+  };
+  const html = strFromU8(new Uint8Array(exportBilingualBook(book, 'html')));
+  const archive = unzipSync(new Uint8Array(exportBilingualBook(book, 'epub')));
+  const page = strFromU8(archive['EPUB/p1.xhtml']!);
+  for (const output of [html, page]) {
+    expect(output.match(/<img /g)).toHaveLength(1);
+    expect(output).not.toMatch(/axis|legend/);
+    expect(output).toMatch(/图题[\s\S]*<img [\s\S]*说明/);
+    expect(output).toContain('<pre>set(X 1)\n  set(Y 2)</pre>');
+  }
+  expect(html).toContain(image);
+  expect(page).toContain('src="p1-img0.png"');
+  expect(archive['EPUB/p1-img0.png']).toHaveLength(8);
+  expect(strFromU8(archive['EPUB/book.opf']!)).toContain(
+    'href="p1-img0.png" media-type="image/png"',
+  );
+});

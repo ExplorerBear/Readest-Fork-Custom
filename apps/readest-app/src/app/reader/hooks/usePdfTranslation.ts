@@ -6,7 +6,16 @@ import type { FoliateView } from '@/types/view';
 import { pdfParagraphs, keepPdfOriginal, pdfContinuation } from '@/utils/pdfBlocks';
 import { extractPdfPages } from '../utils/pdfContinuous';
 
+import {
+  recoverPdfLayout,
+  analyzePdfPage,
+  invalidatePdfLayout,
+  type PdfAnalysis,
+} from '@/utils/pdfAnalysis';
+
 export interface PdfPageSource {
+  prepare?(index: number, signal?: AbortSignal): Promise<PdfAnalysis | undefined>;
+  invalidate?(index: number): void;
   // null means the page isn't ready yet. An empty array means no text.
   readPage(index: number): string[] | null;
   companion?(index: number): number | undefined;
@@ -33,13 +42,53 @@ export function renderedPdfSource(
   view: RefObject<FoliateView | null>,
   pages = new Map<number, string[]>(),
 ): PdfPageSource {
+  const ready = new Map<number, PdfAnalysis>();
   return {
+    invalidate(index) {
+      pages.delete(index);
+      ready.delete(index);
+      const book = view.current?.book;
+      if (book) invalidatePdfLayout(book, index);
+    },
+    async prepare(index, signal) {
+      const book = view.current?.book;
+      if (!book || pages.has(index)) return;
+
+      let layout = ready.get(index) ?? (await analyzePdfPage(book, index));
+      const active = view.current?.renderer
+        ?.getContents()
+        .find((p) => p.index === index)
+        ?.doc?.querySelector('.textLayer');
+      if (!layout && active && !signal?.aborted && book.getPageThumbnail)
+        layout = await recoverPdfLayout(active, async () =>
+          book.getPageThumbnail?.(index, 1000),
+        ).catch(() => undefined);
+      if (layout && !signal?.aborted) {
+        // For quarter-turned pages use the same normalized text layer as
+        // continuous reading. Never change the active viewer's selection DOM.
+        if (signal && Number(active?.getAttribute('data-main-rotation'))) {
+          await extractPdfPages(
+            book,
+            { readPage: () => null },
+            pages,
+            () => index,
+            signal,
+            () => {},
+            index,
+          ).catch(() => undefined);
+        }
+        ready.set(index, layout);
+        if (ready.size > 12) ready.delete(ready.keys().next().value!);
+      }
+      return layout;
+    },
     async thumbnail(index) {
       return view.current?.book?.getPageThumbnail?.(index, 1600) ?? null;
     },
     async contextPage(index, signal) {
       const book = view.current?.book;
       if (!book?.sections[index]) return;
+      await this.prepare?.(index, signal);
       const cached = this.readPage(index);
       if (cached) return cached;
       // Auxiliary extraction must not advance the continuous reader's progress.
@@ -70,7 +119,7 @@ export function renderedPdfSource(
       // foliate appends this only after positioning and repairing line breaks.
       if (!doc || !layer?.querySelector('.endOfContent') || !layer.getBoundingClientRect().width)
         return null;
-      const paragraphs = pdfParagraphs(layer);
+      const paragraphs = pdfParagraphs(layer, ready.get(index));
       pages.set(index, paragraphs);
       return paragraphs;
     },
@@ -130,8 +179,11 @@ export function usePdfTranslation(
     const deadline = Date.now() + 30000;
     const run = async () => {
       try {
-        const texts = source.readPage(pageIndex);
         const other = currentOnly ? undefined : source.companion?.(pageIndex);
+        await source.prepare?.(pageIndex, signal);
+        if (other != null) await source.prepare?.(other, signal);
+        if (signal.aborted) return;
+        const texts = source.readPage(pageIndex);
         const adjacent = other == null ? [] : source.readPage(other);
         if (!texts || !adjacent) {
           if (Date.now() >= deadline) setFailed(true);
@@ -169,6 +221,7 @@ export function usePdfTranslation(
         timer = setTimeout(async () => {
           try {
             const next = pageIndex + 1;
+            await source.prepare?.(next, signal);
             for (const { text, i, lines } of tasks(source.readPage(next) ?? [], next)) {
               if (signal.aborted) return;
               await translate([text], {
@@ -203,6 +256,9 @@ export function usePdfTranslation(
     total,
     second,
     failed,
-    retry: () => retry((n) => n + 1),
+    retry: () => {
+      source.invalidate?.(pageIndex);
+      retry((n) => n + 1);
+    },
   };
 }

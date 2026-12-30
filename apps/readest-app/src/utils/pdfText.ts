@@ -371,6 +371,7 @@ const getSortedText = (
   page: PdfPage,
   sortedLines: PrintedLine[],
   separate?: SeparateRow,
+  split?: number,
 ): string => {
   const slices = range
     ? new Map(getPdfSlices(range, page).map((slice) => [slice.run, slice]))
@@ -387,11 +388,17 @@ const getSortedText = (
       if (slices && !slice) continue;
       const piece = slice ? getSliceRange(slice).toString() : (run.el.textContent ?? '');
       const isApart = last && -overlapX(run.box, last) > WORD_SPACE_EM * 0.5 * heightOf(run.box);
-      if (isApart && !/\s$/u.test(text) && !/^\s/u.test(piece)) text += ' ';
+      const explicitSpace =
+        separate && last && /^\s+$/u.test(run.el.previousElementSibling?.textContent ?? '');
+      if ((isApart || explicitSpace) && !/\s$/u.test(text) && !/^\s/u.test(piece)) text += ' ';
       text += piece;
       last = run.box;
     }
-    const kind = isSelected(sortedLines[i + 1]) && breaks[i];
+    const next = sortedLines[i + 1];
+    const kind =
+      split && next && line.left < split !== next.left < split
+        ? 'paragraph'
+        : isSelected(next) && breaks[i];
     if (kind === 'dehyphenate') text = text.replace(HYPHEN_AT_END, '');
     else if (kind === 'paragraph') text = `${text.trimEnd()}\n`;
     else if (kind === 'space') text += ' ';
@@ -442,14 +449,123 @@ export const getPdfTextFromRange = (range: Range, textLayer: Element): string =>
   readPdfText(range, textLayer);
 
 /** Read every printed run without constructing a selection or clipping its endpoints. */
-export const getPdfPageText = (textLayer: Element, separate?: SeparateRow): string =>
-  readPdfText(null, textLayer, separate);
+export const getPdfPageText = (
+  textLayer: Element,
+  separate?: SeparateRow,
+  caption?: RegExp,
+  omit?: Set<Element>,
+  gutter?: number,
+  forceSpatial = false,
+): string => {
+  if (caption) {
+    const page = measurePdfPage(textLayer);
+    // Diagram labels and footers can be painted independently of the body.
+    // Restore vertical order for full-width numbered illustrations only.
+    const bounds = textLayer.getBoundingClientRect();
+    const visible = omit?.size
+      ? page.lines.flatMap((line) => {
+          const runs = line.runs.filter((run) => !omit.has(run.el));
+          return runs.length ? [{ ...line, runs }] : [];
+        })
+      : page.lines;
+    const titles = visible.filter((line) =>
+      caption.test(
+        line.runs
+          .map((r) => r.el.textContent)
+          .join('')
+          .trim(),
+      ),
+    );
+    if (
+      forceSpatial ||
+      gutter ||
+      titles.some(
+        (line) =>
+          Math.abs(line.left + line.right - bounds.left - bounds.right) < bounds.width * 0.2 ||
+          titles.some(
+            (other) => other !== line && Math.abs(other.top - line.top) < heightOf(line) * 0.4,
+          ),
+      )
+    ) {
+      const rows: PrintedLine[] = [];
+      const split = gutter && bounds.left + gutter * bounds.width;
+      const ordered = (
+        split
+          ? visible.flatMap((line) => {
+              const left = line.runs.filter((r) => r.box.left < split);
+              const right = line.runs.filter((r) => r.box.left >= split);
+              if (
+                !left.length ||
+                !right.length ||
+                left.some((r) => r.box.right > split + bounds.width * 0.06)
+              )
+                return [line];
+              return [
+                { ...line, right: Math.max(...left.map((r) => r.box.right)), runs: left },
+                { ...line, left: Math.min(...right.map((r) => r.box.left)), runs: right },
+              ];
+            })
+          : [...visible]
+      ).sort((a, b) => a.top - b.top || a.left - b.left);
+      if (split !== undefined) {
+        // Spanning headings separate independent column runs.
+        let begin = 0;
+        for (let i = 0; i <= ordered.length; i++) {
+          const line = ordered[i];
+          if (line && !(line.left < split && line.right > split + bounds.width * 0.06)) continue;
+          const section = ordered.slice(begin, i);
+          ordered.splice(
+            begin,
+            section.length,
+            ...section.filter((l) => l.left < split),
+            ...section.filter((l) => l.left >= split),
+          );
+          begin = i + 1;
+        }
+      }
+      for (const line of ordered) {
+        const last = rows.at(-1);
+        if (
+          last &&
+          (split === undefined || last.left < split === line.left < split) &&
+          Math.abs(line.top - last.top) < Math.min(heightOf(last), heightOf(line)) * 0.4
+        ) {
+          last.runs.push(...line.runs);
+          last.runs.sort((a, b) => a.box.left - b.box.left);
+        } else rows.push({ ...line, runs: [...line.runs] });
+      }
+      return getSortedText(null, page, rows, separate, split);
+    }
+  }
+  const measured = omit?.size ? measurePdfPage(textLayer) : undefined;
+  if (omit && measured?.sortedLines)
+    return getSortedText(
+      null,
+      measured,
+      measured.sortedLines.flatMap((line) => {
+        const runs = line.runs.filter((run) => !omit.has(run.el));
+        return runs.length ? [{ ...line, runs }] : [];
+      }),
+      separate,
+    );
+  return readPdfText(null, textLayer, separate, omit);
+};
 
-const readPdfText = (range: Range | null, textLayer: Element, separate?: SeparateRow): string => {
+const readPdfText = (
+  range: Range | null,
+  textLayer: Element,
+  separate?: SeparateRow,
+  omit?: Set<Element>,
+): string => {
   const page = measurePdfPage(textLayer);
   if (page.sortedLines) return getSortedText(range, page, page.sortedLines, separate);
 
-  const rows = splitRows(textLayer);
+  const allRows = splitRows(textLayer);
+  const rows = omit?.size
+    ? allRows
+        .map((r) => ({ ...r, spans: r.spans.filter((el) => !omit.has(el)) }))
+        .filter((r) => r.spans.some((el) => el.textContent?.trim()))
+    : allRows;
   const breaks = pageBreaks(rows, separate);
   let text = '';
   let pending = '';

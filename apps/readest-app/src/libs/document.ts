@@ -173,6 +173,7 @@ export interface BookDoc {
   isExternal?(href: string): boolean;
   getCover(): Promise<Blob | null>;
   // Present on PDF: renders a page to a JPEG whose longer edge is `maxSize` px.
+  inspectPdfPage?: import('@/utils/pdfAnalysis').InspectPdfPage;
   getPageThumbnail?(index: number, maxSize: number): Promise<Blob | null>;
   // Present on formats that carry a real spine (EPUB); absent for the ones
   // foliate-js gives synthetic per-index CFIs. Mirrors `view.resolveCFI`.
@@ -853,7 +854,7 @@ export class DocumentLoader {
         }
       } else if (await this.isPDF()) {
         await configurePDFWorker();
-        const { makePDF } = await import('foliate-js/pdf.js');
+        const { makePDF } = await import('./foliatePdf.generated.js');
         book = await makePDF(this.file);
         format = 'PDF';
       } else if (await (await import('foliate-js/mobi.js')).isMOBI(this.file)) {
